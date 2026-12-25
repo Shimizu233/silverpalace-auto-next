@@ -46,7 +46,7 @@ import io.github.silverpalace.auto.driver.a11y.GameA11yService
 import io.github.silverpalace.auto.driver.keepalive.RestrictedSettings
 import io.github.silverpalace.auto.driver.keepalive.RunnerForegroundService
 import io.github.silverpalace.auto.driver.keepalive.VendorSettings
-import io.github.silverpalace.auto.driver.ocr.PpOcrV6Engine
+import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
 import io.github.silverpalace.auto.driver.privileged.ShizukuBridge
 import io.github.silverpalace.auto.driver.privileged.ShizukuState
 import java.io.File
@@ -101,7 +101,7 @@ private data class EnvSnapshot(
     val writeSecureGranted: Boolean,
     val batteryIgnored: Boolean,
     val shizuku: ShizukuState,
-    val hasOcrModels: Boolean,
+    val ocrModelStatus: PpOcrV6ModelStore.Status,
     val running: Boolean,
     val logs: String,
     val vendor: String?,
@@ -111,10 +111,7 @@ private fun readSnapshot(context: Context, shizukuBridge: ShizukuBridge): EnvSna
     val gameInstalled = GameA11yService.TARGET_PACKAGES.any { pkg ->
         runCatching { context.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)
     }
-    val modelDir = File(context.filesDir, "models/ppocrv6")
-    val hasOcrModels = File(modelDir, PpOcrV6Engine.DET_FILE).isFile &&
-        File(modelDir, PpOcrV6Engine.REC_FILE).isFile &&
-        File(modelDir, PpOcrV6Engine.DICT_FILE).isFile
+    val ocrModelStatus = PpOcrV6ModelStore.status(context)
     val running = context.getSharedPreferences(RunnerForegroundService.PREFS_STATUS, Context.MODE_PRIVATE)
         .getBoolean(RunnerForegroundService.KEY_RUNNING, false)
     val logFile = File(context.filesDir, RunnerForegroundService.LOG_FILE)
@@ -130,7 +127,7 @@ private fun readSnapshot(context: Context, shizukuBridge: ShizukuBridge): EnvSna
         writeSecureGranted = A11yKeeper.granted(context),
         batteryIgnored = VendorSettings.isIgnoringBatteryOptimizations(context),
         shizuku = shizukuBridge.state(),
-        hasOcrModels = hasOcrModels,
+        ocrModelStatus = ocrModelStatus,
         running = running,
         logs = logs,
         vendor = VendorSettings.vendorOf(Build.MANUFACTURER, Build.BRAND),
@@ -174,7 +171,14 @@ private fun DashboardScreen(
                 StatusRow("Shizuku", formatShizuku(snap.shizuku))
                 StatusRow("自愈权限", if (snap.writeSecureGranted) "WRITE_SECURE_SETTINGS 已授" else "未授权")
                 StatusRow("电池白名单", if (snap.batteryIgnored) "已豁免" else "未豁免")
-                StatusRow("PP-OCRv6 模型", if (snap.hasOcrModels) "已就绪" else "未放置")
+                StatusRow(
+                    "PP-OCRv6 模型",
+                    when (snap.ocrModelStatus) {
+                        PpOcrV6ModelStore.Status.READY_EXTRACTED -> "已内置（已就绪）"
+                        PpOcrV6ModelStore.Status.READY_BUNDLED -> "已内置（首次运行释放）"
+                        PpOcrV6ModelStore.Status.MISSING -> "未放置"
+                    },
+                )
                 StatusRow("坐标标定", "${LayoutProfile.UNCONFIGURED.name}（等待移动端截图）")
 
                 Spacer(Modifier.height(6.dp))

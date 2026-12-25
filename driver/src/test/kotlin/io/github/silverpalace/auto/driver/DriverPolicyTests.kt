@@ -6,11 +6,18 @@ import io.github.silverpalace.auto.driver.a11y.KeeperPlan
 import io.github.silverpalace.auto.driver.keepalive.RestrictedSettings
 import io.github.silverpalace.auto.driver.keepalive.ThermalPolicy
 import io.github.silverpalace.auto.driver.keepalive.VendorSettings
+import io.github.silverpalace.auto.driver.ocr.PpOcrV6Engine
+import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
 
 class DriverPolicyTests {
     @Test
@@ -87,4 +94,82 @@ class DriverPolicyTests {
         assertTrue(vis.update(false))
         assertFalse(vis.hidden)
     }
+
+    @Test
+    fun ppOcrModelStoreExtractsVerifiesAndSkipsRedundantCopy() {
+        val dir = Files.createTempDirectory("sp-ocr-store-ok").toFile()
+        try {
+            val payloads = mapOf(
+                "det.onnx" to "det-model-bytes".toByteArray(Charsets.UTF_8),
+                "rec.onnx" to "rec-model-bytes-longer".toByteArray(Charsets.UTF_8),
+                "ppocrv6_dict.txt" to "a\nb\nc\n".toByteArray(Charsets.UTF_8),
+            )
+            val specs = payloads.map { (name, bytes) ->
+                PpOcrV6ModelStore.ModelSpec(name, bytes.size.toLong(), sha256Hex(bytes))
+            }
+            var openCount = 0
+            val opener: (String) -> ByteArrayInputStream? = { path ->
+                openCount++
+                payloads[path.substringAfterLast('/')]?.let(::ByteArrayInputStream)
+            }
+
+            assertFalse(PpOcrV6ModelStore.isBundleUpToDate(dir, specs))
+            assertTrue(PpOcrV6ModelStore.ensureReady(dir, specs, opener))
+            assertEquals(3, openCount)
+            assertTrue(PpOcrV6ModelStore.isBundleUpToDate(dir, specs))
+            assertTrue(File(dir, PpOcrV6ModelStore.MANIFEST_FILE).isFile)
+
+            assertTrue(PpOcrV6ModelStore.ensureReady(dir, specs, opener))
+            assertEquals(3, openCount)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ppOcrModelStoreRejectsCorruptedAssetWithoutLeavingPartials() {
+        val dir = Files.createTempDirectory("sp-ocr-store-bad").toFile()
+        try {
+            val good = "valid-bytes".toByteArray(Charsets.UTF_8)
+            val specs = listOf(
+                PpOcrV6ModelStore.ModelSpec("det.onnx", good.size.toLong(), sha256Hex(good)),
+            )
+            assertThrows(IllegalStateException::class.java) {
+                PpOcrV6ModelStore.ensureReady(dir, specs) {
+                    ByteArrayInputStream("tamper-byte".toByteArray(Charsets.UTF_8))
+                }
+            }
+            assertFalse(File(dir, "det.onnx.tmp").exists())
+            assertFalse(File(dir, "det.onnx").exists())
+            assertFalse(PpOcrV6ModelStore.isBundleUpToDate(dir, specs))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ppOcrModelStoreMissingAssetFallsBackToManualFiles() {
+        val dir = Files.createTempDirectory("sp-ocr-store-missing").toFile()
+        try {
+            val specs = listOf(
+                PpOcrV6ModelStore.ModelSpec("det.onnx", 10L, "0".repeat(64)),
+                PpOcrV6ModelStore.ModelSpec("rec.onnx", 10L, "1".repeat(64)),
+            )
+            assertFalse(PpOcrV6ModelStore.ensureReady(dir, specs) { null })
+            File(dir, "det.onnx").writeBytes(byteArrayOf(1, 2, 3))
+            File(dir, "rec.onnx").writeBytes(byteArrayOf(4, 5, 6))
+            assertTrue(PpOcrV6ModelStore.ensureReady(dir, specs) { null })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ppOcrUnclipPaddingMatchesDbNetFormula() {
+        assertEquals(10, PpOcrV6Engine.unclipPadding(80, 14))
+        assertEquals(2, PpOcrV6Engine.unclipPadding(2, 2))
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }

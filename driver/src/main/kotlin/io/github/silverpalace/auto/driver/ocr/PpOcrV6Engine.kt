@@ -22,13 +22,15 @@ import kotlin.math.roundToInt
 /**
  * Lazy-loaded ONNX Runtime (`1.27.0+`) PP-OCRv6 small inference engine implementing [ScreenOcrPort].
  *
- * Models are read on demand from `filesDir/models/ppocrv6/`:
+ * Models are auto-extracted from bundled APK assets via [PpOcrV6ModelStore] into
+ * `filesDir/models/ppocrv6/` and loaded on demand:
  * - `det.onnx` (DBNet text detector)
  * - `rec.onnx` (SVTR_LCNet + CTC recognizer)
  * - `ppocrv6_dict.txt` (character dictionary)
  *
- * Uses direct off-heap [FloatBuffer] reuse and skips DBNet on small numeric/price crops via
- * [recognizeCropOnly] for fast mobile inference and low GC churn.
+ * Preprocessing matches upstream `onnxocr-ppocrv6` (BGR channel order, DBNet unclip expansion,
+ * and right-padded width >= 320 for recognition). Uses direct off-heap [FloatBuffer] reuse and skips
+ * DBNet on small numeric/price crops via [recognizeCropOnly] for fast mobile inference and low GC churn.
  */
 class PpOcrV6Engine(
     private val modelDir: File,
@@ -36,6 +38,7 @@ class PpOcrV6Engine(
     private val detLimitSideLen: Int = 1280,
     private val detThreshold: Float = 0.3f,
     private val boxScoreThreshold: Float = 0.5f,
+    private val detUnclipRatio: Float = 1.6f,
     private val dropScore: Float = 0.5f,
     private val intraOpThreads: Int = 2,
 ) : ScreenOcrPort, Closeable {
@@ -182,14 +185,15 @@ class PpOcrV6Engine(
         buf.clear()
         val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
         val std = floatArrayOf(0.229f, 0.224f, 0.225f)
+        // Upstream onnxocr-ppocrv6 feeds OpenCV BGR planes directly without swapping to RGB.
         for (i in 0 until planeSize) {
             val px = resized.argb[i]
-            val r = (((px ushr 16) and 0xFF) / 255f - mean[0]) / std[0]
+            val b = ((px and 0xFF) / 255f - mean[0]) / std[0]
             val g = (((px ushr 8) and 0xFF) / 255f - mean[1]) / std[1]
-            val b = ((px and 0xFF) / 255f - mean[2]) / std[2]
-            buf.put(i, r)
+            val r = (((px ushr 16) and 0xFF) / 255f - mean[2]) / std[2]
+            buf.put(i, b)
             buf.put(planeSize + i, g)
-            buf.put(planeSize * 2 + i, b)
+            buf.put(planeSize * 2 + i, r)
         }
         buf.rewind()
 
@@ -209,27 +213,35 @@ class PpOcrV6Engine(
         val session = recSession ?: return "" to 0f
         val targetH = 48
         val aspect = crop.width.toFloat() / crop.height.coerceAtLeast(1)
-        val targetW = max(16, (targetH * aspect).roundToInt()).coerceAtMost(640)
-        val resized = if (crop.width == targetW && crop.height == targetH) {
+        val resizedW = max(1, ceil(targetH * aspect).toInt()).coerceAtMost(1280)
+        val tensorW = max(320, resizedW)
+        val resized = if (crop.width == resizedW && crop.height == targetH) {
             crop
         } else {
-            ImageOps.resizeBilinear(crop, targetW, targetH)
+            ImageOps.resizeBilinear(crop, resizedW, targetH)
         }
-        val planeSize = targetH * targetW
+        val planeSize = targetH * tensorW
         val buf = acquireBuffer(recBuffer, 3 * planeSize).also { recBuffer = it }
         buf.clear()
-        for (i in 0 until planeSize) {
-            val px = resized.argb[i]
-            val r = (((px ushr 16) and 0xFF) / 127.5f) - 1f
-            val g = (((px ushr 8) and 0xFF) / 127.5f) - 1f
-            val b = ((px and 0xFF) / 127.5f) - 1f
-            buf.put(i, r)
-            buf.put(planeSize + i, g)
-            buf.put(planeSize * 2 + i, b)
+        // Match predict_rec.py: BGR planes normalized to [-1, 1], right-padded with 0f to width >= 320.
+        for (y in 0 until targetH) {
+            val srcRow = y * resizedW
+            val dstRow = y * tensorW
+            for (x in 0 until resizedW) {
+                val px = resized.argb[srcRow + x]
+                buf.put(dstRow + x, ((px and 0xFF) / 127.5f) - 1f)
+                buf.put(planeSize + dstRow + x, (((px ushr 8) and 0xFF) / 127.5f) - 1f)
+                buf.put(planeSize * 2 + dstRow + x, (((px ushr 16) and 0xFF) / 127.5f) - 1f)
+            }
+            for (x in resizedW until tensorW) {
+                buf.put(dstRow + x, 0f)
+                buf.put(planeSize + dstRow + x, 0f)
+                buf.put(planeSize * 2 + dstRow + x, 0f)
+            }
         }
         buf.rewind()
 
-        val tensor = OnnxTensor.createTensor(ortEnv, buf, longArrayOf(1, 3, targetH.toLong(), targetW.toLong()))
+        val tensor = OnnxTensor.createTensor(ortEnv, buf, longArrayOf(1, 3, targetH.toLong(), tensorW.toLong()))
         tensor.use {
             session.run(mapOf(recInputName to it)).use { output ->
                 @Suppress("UNCHECKED_CAST")
@@ -324,12 +336,11 @@ class PpOcrV6Engine(
                 val bw = maxX - minX + 1
                 val bh = maxY - minY + 1
                 if (bw < 3 || bh < 3 || (sumScore / count) < boxScoreThreshold) continue
-                val padX = max(2, (bw * 0.08f).roundToInt())
-                val padY = max(2, (bh * 0.2f).roundToInt())
-                val left = ((minX - padX) * scaleX).roundToInt().coerceIn(0, origW - 1)
-                val top = ((minY - padY) * scaleY).roundToInt().coerceIn(0, origH - 1)
-                val right = ((maxX + padX + 1) * scaleX).roundToInt().coerceIn(left + 1, origW)
-                val bottom = ((maxY + padY + 1) * scaleY).roundToInt().coerceIn(top + 1, origH)
+                val pad = unclipPadding(bw, bh, detUnclipRatio)
+                val left = ((minX - pad) * scaleX).roundToInt().coerceIn(0, origW - 1)
+                val top = ((minY - pad) * scaleY).roundToInt().coerceIn(0, origH - 1)
+                val right = ((maxX + pad + 1) * scaleX).roundToInt().coerceIn(left + 1, origW)
+                val bottom = ((maxY + pad + 1) * scaleY).roundToInt().coerceIn(top + 1, origH)
                 boxes.add(Rect(left, top, right, bottom))
             }
         }
@@ -360,6 +371,13 @@ class PpOcrV6Engine(
         const val REC_FILE = "rec.onnx"
         const val DICT_FILE = "ppocrv6_dict.txt"
         private val CJK_GAP = Regex("(?<=[^\\x00-\\x7f]) (?=[^\\x00-\\x7f])")
+
+        fun unclipPadding(bw: Int, bh: Int, unclipRatio: Float = 1.6f): Int {
+            val denom = 2f * (bw + bh)
+            if (denom <= 0f) return 2
+            val dist = (bw.toFloat() * bh.toFloat() * unclipRatio) / denom
+            return max(2, dist.roundToInt())
+        }
 
         fun cleanCjkSpaces(text: String): String = CJK_GAP.replace(text, "")
     }

@@ -36,6 +36,7 @@ import io.github.silverpalace.auto.driver.a11y.GameA11yService
 import io.github.silverpalace.auto.driver.capture.ScreenProjectionService
 import io.github.silverpalace.auto.driver.capture.toRgbImage
 import io.github.silverpalace.auto.driver.ocr.PpOcrV6Engine
+import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
 import io.github.silverpalace.auto.driver.privileged.ShizukuBridge
 import io.github.silverpalace.auto.vision.RgbImage
 import kotlinx.serialization.encodeToString
@@ -133,7 +134,15 @@ class RunnerForegroundService : Service() {
         worker.execute {
             try {
                 val layout = LayoutProfile.UNCONFIGURED
-                val modelDir = File(filesDir, "models/ppocrv6")
+                val targetDir = PpOcrV6ModelStore.modelDir(filesDir)
+                if (!PpOcrV6ModelStore.isBundleUpToDate(targetDir)) {
+                    appendLog("正在释放内置 PP-OCRv6 模型…")
+                }
+                val modelDir = PpOcrV6ModelStore.ensureReady(this)
+                if (modelDir == null) {
+                    appendLog("STOP 缺少 PP-OCRv6 模型文件: ${targetDir.absolutePath}")
+                    return@execute
+                }
                 val frameProvider: () -> RgbImage? = { captureCurrentFrame() }
                 val engine = PpOcrV6Engine(modelDir, frameProvider).also { ocrEngine = it }
                 if (!engine.hasModels()) {
