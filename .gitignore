@@ -1,0 +1,22 @@
+# Local research, reference repos, APKs, and scratch workspace
+.inner/
+
+# Android / Gradle / Kotlin build outputs
+.gradle/
+build/
+*/build/
+.cxx/
+*/.cxx/
+local.properties
+*.apk
+*.apks
+*.xapk
+*.aab
+*.jks
+*.keystore
+
+# IDE & OS metadata
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
