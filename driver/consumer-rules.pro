@@ -1,0 +1,4 @@
+-keep class ai.onnxruntime.** { *; }
+-keep class io.github.silverpalace.auto.driver.privileged.** { *; }
+-keep class rikka.shizuku.** { *; }
+-keep class rikka.sui.** { *; }

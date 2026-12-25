@@ -1,0 +1,366 @@
+package io.github.silverpalace.auto.driver.ocr
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import io.github.silverpalace.auto.core.flow.ScreenOcrPort
+import io.github.silverpalace.auto.core.model.OcrLine
+import io.github.silverpalace.auto.core.model.Point
+import io.github.silverpalace.auto.core.model.Rect
+import io.github.silverpalace.auto.vision.ImageOps
+import io.github.silverpalace.auto.vision.RgbImage
+import java.io.Closeable
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Lazy-loaded ONNX Runtime (`1.27.0+`) PP-OCRv6 small inference engine implementing [ScreenOcrPort].
+ *
+ * Models are read on demand from `filesDir/models/ppocrv6/`:
+ * - `det.onnx` (DBNet text detector)
+ * - `rec.onnx` (SVTR_LCNet + CTC recognizer)
+ * - `ppocrv6_dict.txt` (character dictionary)
+ *
+ * Uses direct off-heap [FloatBuffer] reuse and skips DBNet on small numeric/price crops via
+ * [recognizeCropOnly] for fast mobile inference and low GC churn.
+ */
+class PpOcrV6Engine(
+    private val modelDir: File,
+    private val frameProvider: () -> RgbImage?,
+    private val detLimitSideLen: Int = 1280,
+    private val detThreshold: Float = 0.3f,
+    private val boxScoreThreshold: Float = 0.5f,
+    private val dropScore: Float = 0.5f,
+    private val intraOpThreads: Int = 2,
+) : ScreenOcrPort, Closeable {
+    private var env: OrtEnvironment? = null
+    private var detSession: OrtSession? = null
+    private var recSession: OrtSession? = null
+    private var dictionary: List<String> = emptyList()
+    private var detInputName: String = "x"
+    private var recInputName: String = "x"
+
+    private var detBuffer: FloatBuffer? = null
+    private var recBuffer: FloatBuffer? = null
+
+    fun hasModels(): Boolean =
+        File(modelDir, DET_FILE).isFile &&
+            File(modelDir, REC_FILE).isFile &&
+            File(modelDir, DICT_FILE).isFile
+
+    @Synchronized
+    private fun ensureLoaded(): Boolean {
+        if (detSession != null && recSession != null && dictionary.isNotEmpty()) return true
+        if (!hasModels()) return false
+        val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
+        val opts = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(intraOpThreads)
+            setInterOpNumThreads(1)
+        }
+        opts.use {
+            val det = ortEnv.createSession(File(modelDir, DET_FILE).absolutePath, it)
+            val rec = ortEnv.createSession(File(modelDir, REC_FILE).absolutePath, it)
+            val dictLines = File(modelDir, DICT_FILE).readLines(Charsets.UTF_8)
+            // PaddleOCR CTC layout: index 0 = blank, 1..N = dict lines, N+1 = space.
+            dictionary = buildList(dictLines.size + 2) {
+                add("")
+                addAll(dictLines)
+                add(" ")
+            }
+            detInputName = det.inputNames.first()
+            recInputName = rec.inputNames.first()
+            detSession = det
+            recSession = rec
+        }
+        return true
+    }
+
+    @Synchronized
+    override fun readFullScreen(): List<OcrLine> {
+        val frame = frameProvider() ?: return emptyList()
+        if (!ensureLoaded()) return emptyList()
+        return detectAndRecognize(frame)
+    }
+
+    @Synchronized
+    override fun readRegion(region: Rect, upscale: Int): List<OcrLine> {
+        val frame = frameProvider() ?: return emptyList()
+        if (!ensureLoaded()) return emptyList()
+        val crop = frame.crop(region.left, region.top, region.width, region.height)
+        if (crop.width <= 0 || crop.height <= 0) return emptyList()
+        val input = if (upscale > 1) {
+            ImageOps.resizeBilinear(crop, crop.width * upscale, crop.height * upscale)
+        } else {
+            crop
+        }
+        val (text, score) = recognizeCropOnly(input)
+        return if (text.isNotBlank() && score >= dropScore) {
+            listOf(OcrLine(text, (region.left + region.right) / 2, (region.top + region.bottom) / 2, region))
+        } else {
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    override fun readNumber(region: Rect, freshFrame: Boolean): Int? {
+        val frame = frameProvider() ?: return null
+        if (!ensureLoaded()) return null
+        val crop = frame.crop(region.left, region.top, region.width, region.height)
+        if (crop.width <= 0 || crop.height <= 0) return null
+        val (text, score) = recognizeCropOnly(crop)
+        if (score < dropScore) return null
+        val digits = text.filter { it.isDigit() }
+        return digits.toIntOrNull()
+    }
+
+    override fun readMoney(freshFrame: Boolean): Int? = null
+
+    override fun readShopPrice(slotCenter: Point): Int? = null
+
+    override fun readSellPrice(sellBtnCenter: Point): Int? = null
+
+    fun readMoneyInRect(rect: Rect): Int? = readNumber(rect, freshFrame = true)
+
+    fun readPriceInRect(rect: Rect): Int? {
+        val frame = frameProvider() ?: return null
+        if (!ensureLoaded()) return null
+        val crop = frame.crop(rect.left, rect.top, rect.width, rect.height)
+        if (crop.width <= 0 || crop.height <= 0) return null
+        val scaled = ImageOps.resizeBilinear(crop, crop.width * 3, crop.height * 3)
+        val (text, score) = recognizeCropOnly(scaled)
+        if (score < dropScore) return null
+        val trimmed = text.trim().filter { it.isDigit() }
+        return trimmed.toIntOrNull()?.takeIf { it in 0..19 }
+    }
+
+    @Synchronized
+    fun detectAndRecognize(frame: RgbImage): List<OcrLine> {
+        val boxes = detectBoxes(frame)
+        val results = ArrayList<OcrLine>(boxes.size)
+        for (box in boxes) {
+            val crop = frame.crop(box.left, box.top, box.width, box.height)
+            if (crop.width < 2 || crop.height < 2) continue
+            val (rawText, conf) = recognizeCropOnly(crop)
+            if (conf >= dropScore) {
+                val cleaned = cleanCjkSpaces(rawText)
+                if (cleaned.isNotBlank() && "UID" !in cleaned.uppercase()) {
+                    results.add(
+                        OcrLine(
+                            text = cleaned,
+                            cx = (box.left + box.right) / 2,
+                            cy = (box.top + box.bottom) / 2,
+                            bounds = box,
+                        ),
+                    )
+                }
+            }
+        }
+        return results
+    }
+
+    private fun detectBoxes(frame: RgbImage): List<Rect> {
+        val ortEnv = env ?: return emptyList()
+        val session = detSession ?: return emptyList()
+        val maxSide = max(frame.width, frame.height).coerceAtLeast(1)
+        val ratio = if (maxSide > detLimitSideLen) detLimitSideLen.toFloat() / maxSide else 1f
+        val resizeW = max(32, (ceil((frame.width * ratio) / 32.0) * 32).toInt())
+        val resizeH = max(32, (ceil((frame.height * ratio) / 32.0) * 32).toInt())
+        val resized = if (resizeW == frame.width && resizeH == frame.height) {
+            frame
+        } else {
+            ImageOps.resizeBilinear(frame, resizeW, resizeH)
+        }
+
+        val planeSize = resizeW * resizeH
+        val buf = acquireBuffer(detBuffer, 3 * planeSize).also { detBuffer = it }
+        buf.clear()
+        val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
+        val std = floatArrayOf(0.229f, 0.224f, 0.225f)
+        for (i in 0 until planeSize) {
+            val px = resized.argb[i]
+            val r = (((px ushr 16) and 0xFF) / 255f - mean[0]) / std[0]
+            val g = (((px ushr 8) and 0xFF) / 255f - mean[1]) / std[1]
+            val b = ((px and 0xFF) / 255f - mean[2]) / std[2]
+            buf.put(i, r)
+            buf.put(planeSize + i, g)
+            buf.put(planeSize * 2 + i, b)
+        }
+        buf.rewind()
+
+        val tensor = OnnxTensor.createTensor(ortEnv, buf, longArrayOf(1, 3, resizeH.toLong(), resizeW.toLong()))
+        tensor.use {
+            session.run(mapOf(detInputName to it)).use { output ->
+                val raw = extractFloatPlane(output[0].value, resizeH, resizeW) ?: return emptyList()
+                return extractConnectedBoxes(raw, resizeW, resizeH, frame.width, frame.height)
+            }
+        }
+    }
+
+    /** Fast SVTR_LCNet + CTC recognition on a cropped text line (skips DBNet). */
+    @Synchronized
+    fun recognizeCropOnly(crop: RgbImage): Pair<String, Float> {
+        val ortEnv = env ?: return "" to 0f
+        val session = recSession ?: return "" to 0f
+        val targetH = 48
+        val aspect = crop.width.toFloat() / crop.height.coerceAtLeast(1)
+        val targetW = max(16, (targetH * aspect).roundToInt()).coerceAtMost(640)
+        val resized = if (crop.width == targetW && crop.height == targetH) {
+            crop
+        } else {
+            ImageOps.resizeBilinear(crop, targetW, targetH)
+        }
+        val planeSize = targetH * targetW
+        val buf = acquireBuffer(recBuffer, 3 * planeSize).also { recBuffer = it }
+        buf.clear()
+        for (i in 0 until planeSize) {
+            val px = resized.argb[i]
+            val r = (((px ushr 16) and 0xFF) / 127.5f) - 1f
+            val g = (((px ushr 8) and 0xFF) / 127.5f) - 1f
+            val b = ((px and 0xFF) / 127.5f) - 1f
+            buf.put(i, r)
+            buf.put(planeSize + i, g)
+            buf.put(planeSize * 2 + i, b)
+        }
+        buf.rewind()
+
+        val tensor = OnnxTensor.createTensor(ortEnv, buf, longArrayOf(1, 3, targetH.toLong(), targetW.toLong()))
+        tensor.use {
+            session.run(mapOf(recInputName to it)).use { output ->
+                @Suppress("UNCHECKED_CAST")
+                val probs = output[0].value as? Array<Array<FloatArray>> ?: return "" to 0f
+                val steps = probs[0]
+                val sb = StringBuilder()
+                var prevIdx = 0
+                var scoreSum = 0f
+                var charCount = 0
+                for (step in steps) {
+                    var bestIdx = 0
+                    var bestProb = step[0]
+                    for (c in 1 until step.size) {
+                        if (step[c] > bestProb) {
+                            bestProb = step[c]
+                            bestIdx = c
+                        }
+                    }
+                    if (bestIdx != 0 && bestIdx != prevIdx && bestIdx < dictionary.size) {
+                        sb.append(dictionary[bestIdx])
+                        scoreSum += bestProb
+                        charCount++
+                    }
+                    prevIdx = bestIdx
+                }
+                val avg = if (charCount == 0) 0f else scoreSum / charCount
+                return sb.toString() to avg
+            }
+        }
+    }
+
+    private fun extractFloatPlane(value: Any?, h: Int, w: Int): FloatArray? {
+        val out = FloatArray(h * w)
+        @Suppress("UNCHECKED_CAST")
+        val arr4 = value as? Array<Array<Array<FloatArray>>> ?: return null
+        val plane = arr4[0][0]
+        for (y in 0 until h) {
+            plane[y].copyInto(out, y * w, 0, min(w, plane[y].size))
+        }
+        return out
+    }
+
+    private fun extractConnectedBoxes(
+        prob: FloatArray,
+        w: Int,
+        h: Int,
+        origW: Int,
+        origH: Int,
+    ): List<Rect> {
+        val visited = BooleanArray(w * h)
+        val queue = IntArray(w * h)
+        val scaleX = origW.toFloat() / w
+        val scaleY = origH.toFloat() / h
+        val boxes = ArrayList<Rect>()
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val start = y * w + x
+                if (visited[start] || prob[start] <= detThreshold) continue
+                var head = 0
+                var tail = 0
+                queue[tail++] = start
+                visited[start] = true
+                var minX = x
+                var maxX = x
+                var minY = y
+                var maxY = y
+                var sumScore = 0f
+                var count = 0
+                while (head < tail) {
+                    val idx = queue[head++]
+                    val cy = idx / w
+                    val cx = idx - cy * w
+                    sumScore += prob[idx]
+                    count++
+                    if (cx < minX) minX = cx
+                    if (cx > maxX) maxX = cx
+                    if (cy < minY) minY = cy
+                    if (cy > maxY) maxY = cy
+                    if (cx > 0 && !visited[idx - 1] && prob[idx - 1] > detThreshold) {
+                        visited[idx - 1] = true; queue[tail++] = idx - 1
+                    }
+                    if (cx + 1 < w && !visited[idx + 1] && prob[idx + 1] > detThreshold) {
+                        visited[idx + 1] = true; queue[tail++] = idx + 1
+                    }
+                    if (cy > 0 && !visited[idx - w] && prob[idx - w] > detThreshold) {
+                        visited[idx - w] = true; queue[tail++] = idx - w
+                    }
+                    if (cy + 1 < h && !visited[idx + w] && prob[idx + w] > detThreshold) {
+                        visited[idx + w] = true; queue[tail++] = idx + w
+                    }
+                }
+                val bw = maxX - minX + 1
+                val bh = maxY - minY + 1
+                if (bw < 3 || bh < 3 || (sumScore / count) < boxScoreThreshold) continue
+                val padX = max(2, (bw * 0.08f).roundToInt())
+                val padY = max(2, (bh * 0.2f).roundToInt())
+                val left = ((minX - padX) * scaleX).roundToInt().coerceIn(0, origW - 1)
+                val top = ((minY - padY) * scaleY).roundToInt().coerceIn(0, origH - 1)
+                val right = ((maxX + padX + 1) * scaleX).roundToInt().coerceIn(left + 1, origW)
+                val bottom = ((maxY + padY + 1) * scaleY).roundToInt().coerceIn(top + 1, origH)
+                boxes.add(Rect(left, top, right, bottom))
+            }
+        }
+        boxes.sortWith(compareBy<Rect> { it.top / 16 }.thenBy { it.left })
+        return boxes
+    }
+
+    private fun acquireBuffer(existing: FloatBuffer?, floatCount: Int): FloatBuffer =
+        if (existing != null && existing.capacity() >= floatCount) {
+            existing
+        } else {
+            ByteBuffer.allocateDirect(floatCount * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        }
+
+    @Synchronized
+    override fun close() {
+        runCatching { detSession?.close() }
+        runCatching { recSession?.close() }
+        detSession = null
+        recSession = null
+        detBuffer = null
+        recBuffer = null
+        dictionary = emptyList()
+    }
+
+    companion object {
+        const val DET_FILE = "det.onnx"
+        const val REC_FILE = "rec.onnx"
+        const val DICT_FILE = "ppocrv6_dict.txt"
+        private val CJK_GAP = Regex("(?<=[^\\x00-\\x7f]) (?=[^\\x00-\\x7f])")
+
+        fun cleanCjkSpaces(text: String): String = CJK_GAP.replace(text, "")
+    }
+}
