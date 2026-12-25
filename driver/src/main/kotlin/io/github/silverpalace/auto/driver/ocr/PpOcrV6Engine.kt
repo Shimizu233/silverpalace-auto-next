@@ -181,8 +181,10 @@ class PpOcrV6Engine(
         }
 
         val planeSize = resizeW * resizeH
-        val buf = acquireBuffer(detBuffer, 3 * planeSize).also { detBuffer = it }
+        val totalFloats = 3 * planeSize
+        val buf = acquireBuffer(detBuffer, totalFloats).also { detBuffer = it }
         buf.clear()
+        buf.limit(totalFloats)
         val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
         val std = floatArrayOf(0.229f, 0.224f, 0.225f)
         // Upstream onnxocr-ppocrv6 feeds OpenCV BGR planes directly without swapping to RGB.
@@ -221,8 +223,10 @@ class PpOcrV6Engine(
             ImageOps.resizeBilinear(crop, resizedW, targetH)
         }
         val planeSize = targetH * tensorW
-        val buf = acquireBuffer(recBuffer, 3 * planeSize).also { recBuffer = it }
+        val totalFloats = 3 * planeSize
+        val buf = acquireBuffer(recBuffer, totalFloats).also { recBuffer = it }
         buf.clear()
+        buf.limit(totalFloats)
         // Match predict_rec.py: BGR planes normalized to [-1, 1], right-padded with 0f to width >= 320.
         for (y in 0 until targetH) {
             val srcRow = y * resizedW

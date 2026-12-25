@@ -40,7 +40,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import io.github.silverpalace.auto.core.model.LayoutProfile
 import io.github.silverpalace.auto.driver.a11y.A11yKeeper
 import io.github.silverpalace.auto.driver.a11y.GameA11yService
 import io.github.silverpalace.auto.driver.keepalive.RestrictedSettings
@@ -179,7 +178,7 @@ private fun DashboardScreen(
                         PpOcrV6ModelStore.Status.MISSING -> "未放置"
                     },
                 )
-                StatusRow("坐标标定", "${LayoutProfile.UNCONFIGURED.name}（等待移动端截图）")
+                StatusRow("坐标标定", "已标定 2688×1216（nubia NX741J）")
 
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

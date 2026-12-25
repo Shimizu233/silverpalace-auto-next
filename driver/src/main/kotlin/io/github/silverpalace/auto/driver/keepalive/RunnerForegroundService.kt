@@ -25,10 +25,12 @@ import io.github.silverpalace.auto.core.flow.RunLogger
 import io.github.silverpalace.auto.core.flow.ScreenOcrPort
 import io.github.silverpalace.auto.core.flow.StateStorePort
 import io.github.silverpalace.auto.core.flow.StopSignal
+import io.github.silverpalace.auto.core.model.Card
 import io.github.silverpalace.auto.core.model.CharacterRules
 import io.github.silverpalace.auto.core.model.GameState
 import io.github.silverpalace.auto.core.model.LayoutNotCalibratedException
 import io.github.silverpalace.auto.core.model.LayoutProfile
+import io.github.silverpalace.auto.core.model.OcrLine
 import io.github.silverpalace.auto.core.model.Point
 import io.github.silverpalace.auto.core.model.RecognizedCard
 import io.github.silverpalace.auto.core.model.Rect
@@ -38,6 +40,9 @@ import io.github.silverpalace.auto.driver.capture.toRgbImage
 import io.github.silverpalace.auto.driver.ocr.PpOcrV6Engine
 import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
 import io.github.silverpalace.auto.driver.privileged.ShizukuBridge
+import io.github.silverpalace.auto.vision.HandCardRecognizer
+import io.github.silverpalace.auto.vision.HandGeometryProfile
+import io.github.silverpalace.auto.vision.MobileRankTemplates
 import io.github.silverpalace.auto.vision.RgbImage
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -133,7 +138,13 @@ class RunnerForegroundService : Service() {
 
         worker.execute {
             try {
-                val layout = LayoutProfile.UNCONFIGURED
+                val frameProvider: () -> RgbImage? = { captureCurrentFrame() }
+                val probe = frameProvider()
+                val (layout, handGeometry) = selectProfiles(probe)
+                if (!handGeometry.calibrated) {
+                    val size = probe?.let { "${it.width}x${it.height}" } ?: "unknown"
+                    throw LayoutNotCalibratedException("resolution $size")
+                }
                 val targetDir = PpOcrV6ModelStore.modelDir(filesDir)
                 if (!PpOcrV6ModelStore.isBundleUpToDate(targetDir)) {
                     appendLog("正在释放内置 PP-OCRv6 模型…")
@@ -143,16 +154,23 @@ class RunnerForegroundService : Service() {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${targetDir.absolutePath}")
                     return@execute
                 }
-                val frameProvider: () -> RgbImage? = { captureCurrentFrame() }
-                val engine = PpOcrV6Engine(modelDir, frameProvider).also { ocrEngine = it }
+                val engine = PpOcrV6Engine(modelDir, frameProvider, detLimitSideLen = 1600).also { ocrEngine = it }
                 if (!engine.hasModels()) {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${modelDir.absolutePath}")
                     return@execute
                 }
+                val recognizer = HandCardRecognizer(handGeometry, MobileRankTemplates.load2688x1216())
                 val ocrPort = object : ScreenOcrPort by engine {
+                    override fun readFullScreen(): List<OcrLine> =
+                        engine.readFullScreen().filterNot {
+                            "UID" in it.text.uppercase(Locale.ROOT) ||
+                                (it.cx < layout.uidCornerMaxX && it.cy > layout.uidCornerMinY)
+                        }
+
                     override fun readMoney(freshFrame: Boolean): Int? {
                         val rect = layout.requireRect(layout.moneyRect, "moneyRect")
                         return engine.readMoneyInRect(rect)
+                            ?: layout.moneyFallbackRect?.let { engine.readMoneyInRect(it) }
                     }
 
                     override fun readShopPrice(slotCenter: Point): Int? {
@@ -185,10 +203,26 @@ class RunnerForegroundService : Service() {
                 }
                 val handPort = object : HandReaderPort {
                     override fun readHand(waitStable: Boolean): List<RecognizedCard> {
-                        throw LayoutNotCalibratedException("HandGeometryProfile (mobile screenshots pending)")
+                        var prevSig: List<Pair<Int, Card>>? = null
+                        var last: List<RecognizedCard> = emptyList()
+                        val tries = if (waitStable) 8 else 1
+                        repeat(tries) {
+                            val frame = frameProvider() ?: return last
+                            val cards = recognizer.readHand(frame)
+                            last = cards
+                            val sig = cards.map { it.x to it.card }
+                            if (!waitStable || (sig == prevSig && cards.isNotEmpty())) return cards
+                            prevSig = sig
+                            SystemClock.sleep(600L)
+                        }
+                        return last
                     }
 
-                    override fun verifySelection(desired: List<Int>, before: List<RecognizedCard>): Set<Int>? = null
+                    override fun verifySelection(desired: List<Int>, before: List<RecognizedCard>): Set<Int>? {
+                        val frame = frameProvider() ?: return null
+                        val current = recognizer.readHand(frame)
+                        return recognizer.checkedSelection(frame, current, before)
+                    }
                 }
                 val logger = object : RunLogger {
                     override fun rawLog(scrubbedMessage: String) {
@@ -339,5 +373,12 @@ class RunnerForegroundService : Service() {
         const val LOG_FILE = "runner.log"
         private const val CHANNEL_ID = "sp_runner"
         private const val NOTIFICATION_ID = 2001
+
+        fun selectProfiles(frame: RgbImage?): Pair<LayoutProfile, HandGeometryProfile> =
+            if (frame != null && frame.width == 2688 && frame.height == 1216) {
+                LayoutProfile.ANDROID_2688x1216 to HandGeometryProfile.ANDROID_2688x1216
+            } else {
+                LayoutProfile.UNCONFIGURED to HandGeometryProfile.UNCONFIGURED
+            }
     }
 }
