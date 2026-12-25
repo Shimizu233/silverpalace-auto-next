@@ -76,12 +76,14 @@ class PilotEngine(
             }
         }
         if ("me" !in result) {
-            val anchor = lines.firstOrNull { "方" in it.text && it.cx < 1700 && it.cy < 200 }
+            val anchor = lines.firstOrNull {
+                "方" in it.text && it.cx < layout.myScoreAnchorMaxX && it.cy < layout.myScoreAnchorMaxY
+            }
             if (anchor != null) {
                 val nums = lines.filter {
                     NUMERIC_WITH_COMMA.matches(it.text.replace(" ", "")) &&
-                        abs(it.cy - anchor.cy) < 20 &&
-                        (it.cx - anchor.cx) in 1 until 200
+                        abs(it.cy - anchor.cy) < 25 &&
+                        (it.cx - anchor.cx) in 1 until layout.myScoreAnchorDeltaMaxX
                 }
                 if (nums.isNotEmpty()) {
                     result["me"] = nums[0].text.filter { it.isDigit() }
@@ -357,7 +359,7 @@ class PilotEngine(
             if (attempt == 3 || desiredSet.any { it !in 1..h.size }) break
             for (i in ((got - desiredSet) + (desiredSet - got)).sorted()) {
                 val c = if (i !in got) before[i - 1] else h[i - 1]
-                click(c.x, c.y - (if (i in got) 60 else 0), 130L)
+                click(c.x, c.y - (if (i in got) layout.raisedCardTapOffsetY else 0), 130L)
             }
         }
         if (got == null) throw PilotAbortException("选牌后牌面或位置无法确认，未出牌")
@@ -731,7 +733,8 @@ class PilotEngine(
                     log("停止，补充提示")
                     return
                 }
-                "竞秘失败" in t || "领取奖励" in t || "重新挑战" in t || "红藤尽头" in t || "结算" in t -> {
+                "竞秘失败" in t || "领取奖励" in t || "重新挑战" in t || "红藤尽头" in t || "结算" in t ||
+                    "窥秘度" in t || "最高传闻价值" in t || "知情者组合" in t -> {
                     log("停止，结算 ${t.take(250)}")
                     return
                 }
@@ -783,7 +786,7 @@ class PilotEngine(
         private val SELL_PRICE_TEXT = Regex("\\+?(\\d{1,2})")
         private val KNOWER_COUNT_REGEX = Regex("知情者(\\d+)/(\\d+)")
         private val HAND_COUNTER_REGEX = Regex("(\\d{1,2})/(\\d{1,2})")
-        private val DISPLAYED_PRICE_REGEX = Regex("值?([1-9]|1[0-8])(?:[|丨]购买)?")
+        private val DISPLAYED_PRICE_REGEX = Regex("[^0-9]{0,2}([1-9]|1[0-8])(?:[|丨]购买)?")
         private val ROUND_BANNER_REGEX = Regex("回合(\\d+/\\d+)")
         private val ES_SHOP_ROUNDS = Regex("(?:[1-9]|1[0-3])/14")
         private val NUMERIC_WITH_COMMA = Regex("[\\d,，]+")

@@ -226,5 +226,53 @@ class FlowStateMachineTest {
         assertTrue(input.taps.isEmpty())
     }
 
+    @Test
+    fun clearedEightOfEightAndOneOfThreeHandledCorrectly() {
+        assertTrue(CampaignEngine.isCharacterCleared("已通关8/8"))
+        assertTrue(CampaignEngine.isCharacterCleared("已通18/18"))
+        assertTrue(CampaignEngine.isCharacterCleared("已通关3/3"))
+        assertFalse(CampaignEngine.isCharacterCleared("已通关1/3"))
+        assertFalse(CampaignEngine.isCharacterCleared("已通关0/3"))
+
+        val store = FakeStore()
+        val input = RecordingInput()
+        val ocr = FakeOcr(ArrayDeque(listOf(listOf(OcrLine("挑战", 2285, 1065), OcrLine("已通关8/8", 2285, 1140)))))
+        val clock = FakeClock()
+        val logger = RecordingLogger()
+        val mob = LayoutProfile.ANDROID_2688x1216
+        val pilot = PilotEngine(mob, ocr, unusedHand, input, store, noStop, clock, logger)
+        val campaign = CampaignEngine(mob, ocr, pilot, input, store, noStop, clock, logger, RunConfig(oneCharacter = true))
+        campaign.run()
+        assertTrue(input.taps.isEmpty())
+    }
+
+    @Test
+    fun skipAndExitButtonSkipsRewardWithoutClaiming() {
+        val store = FakeStore()
+        val input = RecordingInput()
+        val rewardBtn = OcrLine("领取奖励", 1820, 1118)
+        val skipExitBtn = OcrLine("跳过并退出", 865, 1118)
+        val retryBtn = OcrLine("重新挑战", 1344, 1118)
+        val ocr = FakeOcr(ArrayDeque(listOf(listOf(rewardBtn, skipExitBtn, retryBtn, OcrLine("11/300", 2420, 72)))))
+        val clock = FakeClock()
+        val logger = RecordingLogger()
+        val mob = LayoutProfile.ANDROID_2688x1216
+        val pilot = PilotEngine(mob, ocr, unusedHand, input, store, noStop, clock, logger)
+        val campaign = CampaignEngine(mob, ocr, pilot, input, store, noStop, clock, logger, RunConfig(claimRewards = false, oneRun = true))
+        campaign.run()
+        assertEquals(listOf(Point(865, 1118)), input.taps)
+    }
+
+    @Test
+    fun pilotHandsOffOnMobileEndSummaryScreen() {
+        val store = FakeStore()
+        val input = RecordingInput()
+        val ocr = FakeOcr(ArrayDeque(listOf(listOf(OcrLine("竞秘成功", 1344, 250), OcrLine("窥秘度+100", 1344, 440)))))
+        val pilot = PilotEngine(LayoutProfile.ANDROID_2688x1216, ocr, unusedHand, input, store, noStop, FakeClock(), RecordingLogger())
+        pilot.runUntilMenu(store.state)
+        assertTrue(input.taps.isEmpty())
+        assertTrue(pilot.lastLog.contains("结算"))
+    }
+
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 }

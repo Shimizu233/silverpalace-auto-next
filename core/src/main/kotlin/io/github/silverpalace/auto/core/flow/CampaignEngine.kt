@@ -116,7 +116,7 @@ class CampaignEngine(
                 if ("领取奖励" in text) {
                     val reward = findButton(lines, "领取奖励")
                     val retry = findButton(lines, "重新挑战")
-                    val skip = findButton(lines, "跳过")
+                    val skip = findButton(lines, "跳过") ?: findButton(lines, "跳过并退出")
                     if (reward == null || (retry == null && skip == null)) {
                         logger.log("STOP 结算按钮未确认")
                         return
@@ -189,7 +189,7 @@ class CampaignEngine(
                     continue
                 }
                 if (findButton(lines, "挑战") != null) {
-                    if (CLEARED_ALL_REGEX.containsMatchIn(text)) {
+                    if (isCharacterCleared(text)) {
                         if (config.oneCharacter) {
                             logger.log("角色全通，停止")
                             return
@@ -210,7 +210,7 @@ class CampaignEngine(
                                 logger.log("STOP 下一个角色未解锁，全部角色已打完")
                                 return
                             }
-                            if (findButton(lines2, "挑战") != null && !CLEARED_ALL_REGEX.containsMatchIn(text2)) {
+                            if (findButton(lines2, "挑战") != null && !isCharacterCleared(text2)) {
                                 logger.log("角色全通，切到下一个角色")
                                 advanced = true
                                 break
@@ -270,8 +270,15 @@ class CampaignEngine(
     companion object {
         private val REFILL_KEYWORDS = listOf("补充", "行程不足", "购买铁币", "铁币不足")
         private val STAMINA_REGEX = Regex("(?<!\\d)(\\d{1,3})[/／]300(?!\\d)")
-        private val CLEARED_ALL_REGEX = Regex("已通.?3[/／]3")
+        private val CLEARED_ALL_REGEX = Regex("已通[^0-9]{0,2}(\\d+)[/／](\\d+)")
         private val LOCKED_REGEX = Regex("未解锁|解锁条件")
+
+        fun isCharacterCleared(text: String): Boolean {
+            val match = CLEARED_ALL_REGEX.find(text) ?: return false
+            val cleared = match.groupValues[1].toIntOrNull() ?: return false
+            val total = match.groupValues[2].toIntOrNull() ?: return false
+            return total > 0 && cleared >= total
+        }
 
         fun characterRules(text: String): CharacterRules =
             CharacterRules(
