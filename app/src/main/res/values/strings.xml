@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">白银红藤助手</string>
+    <string name="a11y_service_description">用于「白银之城 · 红藤秘弈」的屏幕识别、点击操作与悬浮急停控件。</string>
+</resources>
