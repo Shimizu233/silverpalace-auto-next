@@ -214,4 +214,68 @@ class HandCardRecognizerTest {
         val readRaised = recognizer.readHand(raisedImg)
         assertEquals(setOf(7, 8, 9, 10, 11), recognizer.checkedSelection(raisedImg, readRaised, expectedBefore))
     }
+
+    @Test
+    fun mobile2688TemplatesLoadAll13Ranks() {
+        val templates = MobileRankTemplates.load2688x1216()
+        assertEquals(Rank.RECOG_ORDER.toSet(), templates.keys)
+        for ((_, list) in templates) {
+            assertTrue(list.isNotEmpty())
+            assertEquals(44, list[0].width)
+            assertEquals(44, list[0].height)
+            assertTrue(list[0].isUsable)
+        }
+        val recognizer = HandCardRecognizer(HandGeometryProfile.ANDROID_2688x1216, templates)
+        assertTrue(recognizer.geometry.calibrated)
+    }
+
+    @Test
+    fun mobile2688RealScreenshotsRecognizePerfectly() {
+        val shotsDir = listOf(
+            File(".inner/screenshots"),
+            File("../.inner/screenshots"),
+        ).firstOrNull { it.isDirectory }
+        assumeTrue(shotsDir != null, "Local .inner/screenshots directory not present")
+
+        val recognizer = HandCardRecognizer(HandGeometryProfile.ANDROID_2688x1216, MobileRankTemplates.load2688x1216())
+        val flatCases = listOf(
+            "05_hand_flat_01.png" to "9M 7F 6R 5F 4S 4F 3R 2F",
+            "05_hand_flat_02.png" to "AF KM QS 8S 7M 7F 6R 5F",
+            "05_hand_flat_03.png" to "AF KM QR QS JM 5M 4R 2S",
+            "05_hand_flat_04.png" to "AF KM KR QR QS JM 3F 2R",
+            "05_hand_flat_rank10.png" to "KF QF TM TR 5F 4S 3F 2S",
+            "05_hand_10cards_flat.png" to "JS JF TF 9R 8M 8S 8F 6F 5F 3F",
+            "r2_hand_01.png" to "AF JS 8M 7R 6R 5M 4R 2S",
+            "r2_hand_02.png" to "AS JM 9F 8M 7R 6R 5M 4R",
+            "r4_hand.png" to "AF KM QR JS 8F 7F 3F 2S",
+            "r4_hand_02.png" to "AF 9R 8F 7F 5S 4M 4F 3F",
+            "r5_hand.png" to "AM KF JM JF 8S 6M 6R 5R",
+            "r6_hand.png" to "TM 9M 8R 7M 7R 7F 5F 4F",
+        )
+        for ((name, expectedStr) in flatCases) {
+            val file = File(shotsDir, name)
+            assumeTrue(file.isFile, "Missing $name")
+            recognizer.resetHistory()
+            val expected = expectedStr.split(" ").map { Card.parse(it) }
+            val actual = recognizer.readHand(loadPngAsRgbImage(file))
+            assertEquals(expected, actual.map { it.card }, "Mismatch on $name")
+            assertTrue(actual.all { it.rankConf >= 0.80 && it.suitConf >= 0.60 }, "Low conf on $name: $actual")
+            assertFalse(actual.any { it.selected }, "Unexpected selection on $name")
+        }
+
+        val raisedCases = listOf(
+            Triple("05_hand_flat_01.png", "06_hand_raised_1to2.png", setOf(2, 3)),
+            Triple("05_hand_flat_01.png", "07_hand_raised_multi.png", setOf(2, 3, 4, 5, 6)),
+            Triple("05_hand_10cards_flat.png", "07b_hand_10cards_raised.png", setOf(3, 4, 5, 6)),
+        )
+        for ((flatName, raisedName, expectedSel) in raisedCases) {
+            recognizer.resetHistory()
+            val flatImg = loadPngAsRgbImage(File(shotsDir, flatName))
+            val raisedImg = loadPngAsRgbImage(File(shotsDir, raisedName))
+            val before = recognizer.readHand(flatImg)
+            val after = recognizer.readHand(raisedImg)
+            assertEquals(expectedSel, after.mapIndexedNotNull { i, c -> if (c.selected) i + 1 else null }.toSet(), "Flag mismatch on $raisedName")
+            assertEquals(expectedSel, recognizer.checkedSelection(raisedImg, after, before), "checkedSelection mismatch on $raisedName")
+        }
+    }
 }

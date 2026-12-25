@@ -230,7 +230,7 @@ class HandCardRecognizer(
             for (x in x0 until x1) {
                 val px = image.argb[rowOff + x]
                 val hsv = ImageOps.rgbToOpenCvHsv((px ushr 16) and 0xFF, (px ushr 8) and 0xFF, px and 0xFF)
-                if (hsv[1] > 90 && hsv[2] > 60) {
+                if (hsv[1] > geometry.suitMinSaturation && hsv[2] > geometry.suitMinValue) {
                     vivid++
                     val h = hsv[0]
                     if (h < 8 || h > 165) rVotes++
@@ -269,9 +269,9 @@ class HandCardRecognizer(
 
         fun whiteTopRatio(left: Int, top: Int): Double {
             val yStart = (top - geometry.bandStartY).coerceAtLeast(0)
-            val yEnd = minOf(yStart + 40, bandH)
-            val xStart = (left + 8).coerceAtLeast(0)
-            val xEnd = minOf(left + 83, image.width)
+            val yEnd = minOf(yStart + geometry.whiteTopCheckHeight, bandH)
+            val xStart = (left + geometry.whiteTopCheckOffsetX).coerceAtLeast(0)
+            val xEnd = minOf(xStart + geometry.whiteTopCheckWidth, image.width)
             var total = 0
             var bright = 0
             for (y in yStart until yEnd) {
@@ -381,7 +381,9 @@ class HandCardRecognizer(
             val y1 = old.y + geometry.edgeStripOffsetYEnd
             val x0 = old.x + geometry.edgeStripOffsetXStart
             val x1 = old.x + geometry.edgeStripOffsetXEnd
-            if (y0 < 0 || x0 < 0 || y1 > image.height || x1 > image.width || y1 - y0 != 8 || x1 - x0 != 30) {
+            if (y0 < 0 || x0 < 0 || y1 > image.height || x1 > image.width ||
+                y1 - y0 != geometry.edgeStripHeight || x1 - x0 != geometry.edgeStripWidth
+            ) {
                 return null
             }
             var white = 0
@@ -436,14 +438,14 @@ class HandCardRecognizer(
             return null
         }
         if (current.size != before.size) return LAYOUT_LOST
-        if (before.zip(current).any { (o, n) -> abs(o.x - n.x) > 12 } && before.none { it.selected }) {
+        if (before.zip(current).any { (o, n) -> abs(o.x - n.x) > geometry.raisedCenterMaxShiftX } && before.none { it.selected }) {
             return LAYOUT_LOST
         }
         val selected = LinkedHashSet<Int>()
         for (idx in before.indices) {
             val old = before[idx]
             val now = current[idx]
-            if (old.selected || abs(old.x - now.x) > 12) return null
+            if (old.selected || abs(old.x - now.x) > geometry.raisedCenterMaxShiftX) return null
             val normal = old.y - geometry.cardCenterOffsetY
             val top = now.y - geometry.cardCenterOffsetY
             val expected = old.card
@@ -505,17 +507,20 @@ class HandCardRecognizer(
                     var upperTotal = 0
                     var lowerWhite = 0
                     var lowerTotal = 0
-                    for (ry in 0 until (y1 - y0)) {
+                    val stripH = y1 - y0
+                    val upperEnd = (stripH * 40) / 83
+                    val lowerStart = (stripH * 48) / 83
+                    for (ry in 0 until stripH) {
                         val off = (y0 + ry) * image.width
                         for (x in x0 until x1) {
                             val px = image.argb[off + x]
                             val isWhite = ((px ushr 16) and 0xFF) > 200 &&
                                 ((px ushr 8) and 0xFF) > 200 &&
                                 (px and 0xFF) > 200
-                            if (ry < 40) {
+                            if (ry < upperEnd) {
                                 upperTotal++
                                 if (isWhite) upperWhite++
-                            } else if (ry >= 48) {
+                            } else if (ry >= lowerStart) {
                                 lowerTotal++
                                 if (isWhite) lowerWhite++
                             }
