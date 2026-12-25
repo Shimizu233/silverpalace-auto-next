@@ -26,3 +26,12 @@ dependencyResolutionManagement {
 rootProject.name = "silverpalace-auto-next"
 
 include(":core", ":vision-core")
+
+val hasAndroidSdk = !System.getenv("ANDROID_HOME").isNullOrBlank() ||
+    !System.getenv("ANDROID_SDK_ROOT").isNullOrBlank() ||
+    file("local.properties").takeIf { it.exists() }?.readText()?.contains("sdk.dir") == true ||
+    providers.gradleProperty("includeAndroid").orNull == "true"
+
+if (hasAndroidSdk) {
+    include(":driver", ":app")
+}
