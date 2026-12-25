@@ -1,0 +1,131 @@
+package io.github.silverpalace.auto.vision
+
+import io.github.silverpalace.auto.core.model.LayoutNotCalibratedException
+
+/**
+ * Hand-card tray geometry parameters for [HandCardRecognizer].
+ *
+ * Production builds start with [UNCONFIGURED] until real mobile screenshots are measured.
+ * [PC_1080P_REFERENCE] matches upstream `recog.py` 1920x1080 constants for parity tests only.
+ */
+data class HandGeometryProfile(
+    val name: String,
+    val calibrated: Boolean,
+    val frameWidth: Int = 0,
+    val frameHeight: Int = 0,
+    val bandStartY: Int = 0,
+    val bandSearchHeight: Int = 0,
+    val searchLeftX: Int = 0,
+    val searchRightX: Int = 0,
+    val whiteThreshold: Int = 215,
+    val bodyWhiteThreshold: Int = 200,
+    val colWhiteMinPixels: Int = 60,
+    val cardWidth: Int = 0,
+    val spanSlackPx: Int = 10,
+    val topMarginOffsetXStart: Int = 0,
+    val topMarginOffsetXEnd: Int = 0,
+    val topMarginRowRatio: Double = 0.8,
+    val topMarginRunRows: Int = 4,
+    val bodyCheckHeight: Int = 0,
+    val bodyCheckOffsetXStart: Int = 0,
+    val bodyCheckOffsetXEnd: Int = 0,
+    val bodyCheckRatio: Double = 0.5,
+    val defaultTopY: Int = 0,
+    val cardCenterOffsetY: Int = 0,
+    val glyphOffsetX: Int = 0,
+    val glyphOffsetY: Int = 0,
+    val glyphHeight: Int = 0,
+    val glyphWidth: Int = 0,
+    val glyphInkThreshold: Int = 110,
+    val glyphPadPx: Int = 4,
+    val suitOffsetX: Int = 0,
+    val suitOffsetY: Int = 0,
+    val suitWidth: Int = 0,
+    val suitHeight: Int = 0,
+    val raisedDeltaPx: Int = 15,
+    val raisedRowTopY: Int = 790,
+    val flatRowMinY: Int = 803,
+    val flatRowMaxY: Int = 814,
+    val raisedCornerWidth: Int = 0,
+    val raisedCornerHeight: Int = 0,
+    val resizedCornerWidth: Int = 0,
+    val resizedCornerHeight: Int = 0,
+    val raisedCenterShiftX: Int = 8,
+    val raisedFallbackOffsetY: Int = 67,
+    val raisedActionButtonGap: Int = 90,
+    val edgeStripOffsetYStart: Int = 56,
+    val edgeStripOffsetYEnd: Int = 64,
+    val edgeStripOffsetXStart: Int = -10,
+    val edgeStripOffsetXEnd: Int = 20,
+    val stationaryEdgeOffsetYStart: Int = -48,
+    val stationaryEdgeOffsetYEnd: Int = 35,
+    val stationaryEdgeOffsetXStart: Int = -10,
+    val stationaryEdgeOffsetXEnd: Int = 18,
+    val tightPitchThreshold: Int = 100,
+) {
+    fun requireCalibrated() {
+        if (!calibrated) {
+            throw LayoutNotCalibratedException("HandGeometryProfile ($name)")
+        }
+    }
+
+    companion object {
+        val UNCONFIGURED = HandGeometryProfile(name = "android-unconfigured", calibrated = false)
+
+        val PC_1080P_REFERENCE = HandGeometryProfile(
+            name = "pc-1920x1080-reference",
+            calibrated = true,
+            frameWidth = 1920,
+            frameHeight = 1080,
+            bandStartY = 650,
+            bandSearchHeight = 350,
+            searchLeftX = 300,
+            searchRightX = 1700,
+            whiteThreshold = 215,
+            bodyWhiteThreshold = 200,
+            colWhiteMinPixels = 60,
+            cardWidth = 110,
+            spanSlackPx = 10,
+            topMarginOffsetXStart = 52,
+            topMarginOffsetXEnd = 83,
+            topMarginRowRatio = 0.8,
+            topMarginRunRows = 4,
+            bodyCheckHeight = 150,
+            bodyCheckOffsetXStart = 8,
+            bodyCheckOffsetXEnd = 100,
+            bodyCheckRatio = 0.5,
+            defaultTopY = 808,
+            cardCenterOffsetY = 90,
+            glyphOffsetX = 6,
+            glyphOffsetY = 6,
+            glyphHeight = 40,
+            glyphWidth = 36,
+            glyphInkThreshold = 110,
+            glyphPadPx = 4,
+            suitOffsetX = 12,
+            suitOffsetY = 50,
+            suitWidth = 86,
+            suitHeight = 85,
+            raisedDeltaPx = 15,
+            raisedRowTopY = 790,
+            flatRowMinY = 803,
+            flatRowMaxY = 814,
+            raisedCornerWidth = 52,
+            raisedCornerHeight = 55,
+            resizedCornerWidth = 46,
+            resizedCornerHeight = 48,
+            raisedCenterShiftX = 8,
+            raisedFallbackOffsetY = 67,
+            raisedActionButtonGap = 90,
+            edgeStripOffsetYStart = 56,
+            edgeStripOffsetYEnd = 64,
+            edgeStripOffsetXStart = -10,
+            edgeStripOffsetXEnd = 20,
+            stationaryEdgeOffsetYStart = -48,
+            stationaryEdgeOffsetYEnd = 35,
+            stationaryEdgeOffsetXStart = -10,
+            stationaryEdgeOffsetXEnd = 18,
+            tightPitchThreshold = 100,
+        )
+    }
+}
