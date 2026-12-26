@@ -35,11 +35,32 @@ android {
         buildConfig = true
     }
 
+    val releaseKeystoreFile = System.getenv("SP_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let(::file)
+    val releaseKeystorePassword = System.getenv("SP_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+    val releaseKeyAlias = System.getenv("SP_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    val releaseKeyPassword = System.getenv("SP_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+
+    signingConfigs {
+        if (releaseKeystoreFile != null &&
+            releaseKeystoreFile.isFile &&
+            releaseKeystorePassword != null &&
+            releaseKeyAlias != null &&
+            releaseKeyPassword != null
+        ) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
