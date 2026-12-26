@@ -14,3 +14,5 @@
 -keep,includedescriptorclasses class io.github.silverpalace.auto.core.model.**$$serializer { *; }
 -keepclassmembers class io.github.silverpalace.auto.core.model.** { *** Companion; }
 -keepclasseswithmembers class io.github.silverpalace.auto.core.model.** { kotlinx.serialization.KSerializer serializer(...); }
+-keep enum io.github.silverpalace.auto.core.model.** { *; }
+-keep class io.github.silverpalace.auto.core.model.CardSerializer { *; }

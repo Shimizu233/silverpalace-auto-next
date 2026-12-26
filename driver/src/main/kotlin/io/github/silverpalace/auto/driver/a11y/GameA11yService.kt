@@ -1,14 +1,18 @@
 package io.github.silverpalace.auto.driver.a11y
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import io.github.silverpalace.auto.driver.capture.looksBlack
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
@@ -27,6 +31,14 @@ class GameA11yService : AccessibilityService() {
         runCatching { shotExecutor.execute(runnable) }.onFailure { runnable.run() }
     }
 
+    private val captureLock = Any()
+
+    @Volatile
+    private var lastShotUptimeMs: Long = 0L
+
+    @Volatile
+    private var windowShotUnsupported: Boolean = false
+
     var overlay: ControlPillOverlay? = null
         private set
 
@@ -35,6 +47,9 @@ class GameA11yService : AccessibilityService() {
         instance = this
         overlay = ControlPillOverlay(this, useAccessibilityOverlay = true) {
             onStopCallback?.invoke()
+        }
+        if (A11yKeeper.granted(this)) {
+            A11yKeeper.setEnabled(this, true)
         }
     }
 
@@ -89,58 +104,104 @@ class GameA11yService : AccessibilityService() {
         }?.id
     }
 
-    fun takeGameScreenshot(timeoutMs: Long = 2_500L): Bitmap? {
+    fun takeGameScreenshot(timeoutMs: Long = 3_500L): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val targetWindowId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            findTargetGameWindowId()
-        } else {
-            null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !windowShotUnsupported) {
+            val targetWindowId = findTargetGameWindowId()
+            if (targetWindowId != null) {
+                val (winBmp, winErr) = captureOnce(timeoutMs) { cb ->
+                    takeScreenshotOfWindow(targetWindowId, callbackExecutor, cb)
+                }
+                if (winBmp != null) return winBmp
+                if (winErr != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    windowShotUnsupported = true
+                }
+            }
         }
-        val latch = CountDownLatch(1)
-        var bitmap: Bitmap? = null
-        val callback = object : TakeScreenshotCallback {
-            override fun onSuccess(result: ScreenshotResult) {
-                val hw = result.hardwareBuffer
-                try {
-                    val wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
-                    if (wrapped != null) {
-                        val copy = wrapped.copy(Bitmap.Config.ARGB_8888, false)
-                        wrapped.recycle()
-                        if (!looksBlack(copy)) {
-                            bitmap = copy
-                        } else {
-                            copy.recycle()
+        val pill = overlay
+        return try {
+            if (pill != null && !pill.hideForCapture(true)) return null
+            val (bmp, _) = captureOnce(timeoutMs) { cb ->
+                takeScreenshot(Display.DEFAULT_DISPLAY, callbackExecutor, cb)
+            }
+            bmp
+        } finally {
+            pill?.hideForCapture(false)
+        }
+    }
+
+    private fun captureOnce(
+        timeoutMs: Long,
+        start: (TakeScreenshotCallback) -> Unit,
+    ): Pair<Bitmap?, Int> {
+        repeat(2) { attempt ->
+            val elapsed = SystemClock.uptimeMillis() - lastShotUptimeMs
+            if (lastShotUptimeMs > 0L && elapsed < MIN_SHOT_INTERVAL_MS) {
+                SystemClock.sleep(MIN_SHOT_INTERVAL_MS - elapsed)
+            }
+            val latch = CountDownLatch(1)
+            var accepting = true
+            var bitmap: Bitmap? = null
+            var errorCode = 0
+            val callback = object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    val hw = result.hardwareBuffer
+                    var copy: Bitmap? = null
+                    try {
+                        val wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+                        if (wrapped != null) {
+                            val converted = wrapped.copy(Bitmap.Config.ARGB_8888, false)
+                            wrapped.recycle()
+                            if (converted != null && !looksBlack(converted)) {
+                                copy = converted
+                            } else {
+                                converted?.recycle()
+                            }
                         }
+                        synchronized(captureLock) {
+                            if (accepting) {
+                                bitmap = copy
+                                errorCode = if (copy != null) 0 else -2
+                                copy = null
+                            }
+                        }
+                    } finally {
+                        copy?.recycle()
+                        hw.close()
+                        latch.countDown()
                     }
-                } finally {
-                    hw.close()
+                }
+
+                override fun onFailure(code: Int) {
+                    synchronized(captureLock) {
+                        if (accepting) errorCode = code
+                    }
                     latch.countDown()
                 }
             }
-
-            override fun onFailure(errorCode: Int) {
-                latch.countDown()
+            lastShotUptimeMs = SystemClock.uptimeMillis()
+            start(callback)
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            val resultBmp: Bitmap?
+            val resultErr: Int
+            synchronized(captureLock) {
+                accepting = false
+                resultBmp = bitmap
+                bitmap = null
+                resultErr = errorCode
             }
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && targetWindowId != null) {
-            takeScreenshotOfWindow(targetWindowId, callbackExecutor, callback)
-        } else {
-            val pill = overlay
-            try {
-                if (pill != null && !pill.hideForCapture(true)) return null
-                takeScreenshot(Display.DEFAULT_DISPLAY, callbackExecutor, callback)
-                latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            } finally {
-                pill?.hideForCapture(false)
+            if (resultBmp != null) return resultBmp to 0
+            if (resultErr != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT || attempt == 1) {
+                return null to resultErr
             }
-            return bitmap
+            SystemClock.sleep(MIN_SHOT_INTERVAL_MS)
         }
-        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        return bitmap
+        return null to -1
     }
 
     companion object {
+        private const val MIN_SHOT_INTERVAL_MS = 1_050L
+
         val TARGET_PACKAGES: Set<String> = setOf(
             "com.happyelements.silverpalace",
             "com.elementagames.silverpalace.google",
@@ -154,5 +215,17 @@ class GameA11yService : AccessibilityService() {
         var onStopCallback: (() -> Unit)? = null
 
         fun isConnected(): Boolean = instance != null
+
+        fun isEnabledInSystem(context: Context): Boolean {
+            if (isConnected()) return true
+            val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
+            val expectedCls = GameA11yService::class.java.name
+            return runCatching {
+                am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { info ->
+                    val si = info.resolveInfo?.serviceInfo
+                    si != null && si.packageName == context.packageName && si.name == expectedCls
+                }
+            }.getOrDefault(false)
+        }
     }
 }

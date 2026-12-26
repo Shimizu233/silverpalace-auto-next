@@ -21,6 +21,7 @@ import android.os.IBinder
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import io.github.silverpalace.auto.vision.RgbImage
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -100,6 +101,7 @@ class ScreenProjectionService : Service() {
         )
         projection = mp
         instance = this
+        updateStatusFile(true)
 
         val (w, h, dpi) = currentMetrics()
         val reader = createReader(w, h)
@@ -161,8 +163,15 @@ class ScreenProjectionService : Service() {
         }
     }
 
+    private fun updateStatusFile(running: Boolean) {
+        runCatching {
+            File(filesDir, STATUS_FILE).writeText(if (running) "running" else "idle", Charsets.UTF_8)
+        }
+    }
+
     private fun release() {
         if (instance === this) instance = null
+        updateStatusFile(false)
         latestFrame.set(null)
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
@@ -186,11 +195,17 @@ class ScreenProjectionService : Service() {
         const val EXTRA_RESULT_DATA = "result_data"
         private const val CHANNEL_ID = "sp_projection"
         private const val NOTIFICATION_ID = 2002
+        private const val STATUS_FILE = "projection.status"
 
         @Volatile
         var instance: ScreenProjectionService? = null
             private set
 
         fun isActive(): Boolean = instance != null
+
+        fun isRunning(context: Context): Boolean =
+            isActive() || runCatching {
+                File(context.filesDir, STATUS_FILE).readText(Charsets.UTF_8).trim() == "running"
+            }.getOrDefault(false)
     }
 }

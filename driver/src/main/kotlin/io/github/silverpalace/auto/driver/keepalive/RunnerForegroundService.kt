@@ -33,6 +33,7 @@ import io.github.silverpalace.auto.core.model.OcrLine
 import io.github.silverpalace.auto.core.model.Point
 import io.github.silverpalace.auto.core.model.RecognizedCard
 import io.github.silverpalace.auto.core.model.Rect
+import io.github.silverpalace.auto.driver.a11y.A11yKeeper
 import io.github.silverpalace.auto.driver.a11y.GameA11yService
 import io.github.silverpalace.auto.driver.capture.ScreenProjectionService
 import io.github.silverpalace.auto.driver.capture.toRgbImage
@@ -46,6 +47,7 @@ import io.github.silverpalace.auto.vision.MobileRankTemplates
 import io.github.silverpalace.auto.vision.RgbImage
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import rikka.shizuku.ShizukuProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -73,6 +75,7 @@ class RunnerForegroundService : Service() {
         super.onCreate()
         wakeLock = DemandWakeLock(this)
         shizukuBridge = ShizukuBridge(this)
+        runCatching { ShizukuProvider.requestBinderForNonProviderProcess(this) }
         GameA11yService.onStopCallback = { requestStop("悬浮球停止") }
         registerThermalListener()
     }
@@ -83,8 +86,12 @@ class RunnerForegroundService : Service() {
         // Always satisfy startForeground() immediately before any branch or early exit.
         startRunnerForeground(if (runningFlag.get()) "运行中" else "待命")
         when (intent?.action) {
-            ACTION_STOP -> requestStop("收到停止指令")
+            ACTION_STOP -> {
+                writeStopFlag(this)
+                requestStop("收到停止指令")
+            }
             ACTION_START -> {
+                clearStopFlag(this)
                 val config = RunConfig(
                     enhanced = intent.getBooleanExtra(EXTRA_ENHANCED, true),
                     verifySelection = intent.getBooleanExtra(EXTRA_VERIFY_SELECTION, true),
@@ -132,26 +139,15 @@ class RunnerForegroundService : Service() {
             return
         }
         stopFlag.set(false)
+        updateRunningState(true)
         wakeLock?.setActive(true)
-        GameA11yService.instance?.overlay?.show("红藤运行中")
+        GameA11yService.instance?.overlay?.show("准备中…")
         startRunnerForeground("红藤秘弈运行中")
 
         worker.execute {
             try {
-                var latestFrame: RgbImage? = null
-                var latestFrameAtMs = 0L
-                val frameProvider: () -> RgbImage? = {
-                    captureCurrentFrame()?.also {
-                        latestFrame = it
-                        latestFrameAtMs = SystemClock.uptimeMillis()
-                    }
-                }
-                val cachedFrameProvider: () -> RgbImage? = { latestFrame ?: frameProvider() }
-                val probe = frameProvider()
-                val (layout, handGeometry) = selectProfiles(probe)
-                if (!handGeometry.calibrated) {
-                    val size = probe?.let { "${it.width}x${it.height}" } ?: "unknown"
-                    throw LayoutNotCalibratedException("resolution $size")
+                val isStopped = {
+                    stopFlag.get() || File(filesDir, STOP_FLAG_FILE).exists()
                 }
                 val targetDir = PpOcrV6ModelStore.modelDir(filesDir)
                 if (!PpOcrV6ModelStore.isBundleUpToDate(targetDir)) {
@@ -162,20 +158,88 @@ class RunnerForegroundService : Service() {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${targetDir.absolutePath}")
                     return@execute
                 }
-                val engine = PpOcrV6Engine(modelDir, cachedFrameProvider, detLimitSideLen = 1600).also { ocrEngine = it }
+                if (!ScreenProjectionService.isActive() && !GameA11yService.isConnected()) {
+                    if (A11yKeeper.granted(this)) {
+                        A11yKeeper.setEnabled(this, true)
+                        A11yKeeper.check(this)
+                        val waitStart = SystemClock.uptimeMillis()
+                        while (!isStopped() &&
+                            !ScreenProjectionService.isActive() &&
+                            !GameA11yService.isConnected() &&
+                            SystemClock.uptimeMillis() - waitStart < 6_000L
+                        ) {
+                            SystemClock.sleep(300L)
+                        }
+                    }
+                    if (!ScreenProjectionService.isActive() && !GameA11yService.isConnected()) {
+                        appendLog("STOP 未开启无障碍服务且未开启录屏，请先在设置中开启无障碍")
+                        return@execute
+                    }
+                }
+                GameA11yService.instance?.overlay?.show("等待白银之城…")
+
+                var latestFrame: RgbImage? = null
+                var latestFrameAtMs = 0L
+                val frameProvider: () -> RgbImage? = {
+                    captureCurrentFrame()?.also {
+                        latestFrame = it
+                        latestFrameAtMs = SystemClock.uptimeMillis()
+                    }
+                }
+                val cachedFrameProvider: () -> RgbImage? = { latestFrame ?: frameProvider() }
+                var probe: RgbImage? = null
+                var profiles = selectProfiles(null)
+                var lastSize = "unknown"
+                var loggedWait = false
+                val waitDeadline = SystemClock.uptimeMillis() + 90_000L
+                while (!isStopped()) {
+                    val frame = frameProvider()
+                    if (frame != null) {
+                        probe = frame
+                        lastSize = "${frame.width}x${frame.height}"
+                        profiles = selectProfiles(frame)
+                        if (profiles.second.calibrated) break
+                    }
+                    if (!loggedWait) {
+                        appendLog("等待进入白银之城横屏界面（2688×1216）…")
+                        loggedWait = true
+                    }
+                    if (SystemClock.uptimeMillis() >= waitDeadline) {
+                        throw LayoutNotCalibratedException("resolution $lastSize")
+                    }
+                    SystemClock.sleep(1_000L)
+                }
+                if (isStopped()) {
+                    appendLog("停止信号触发")
+                    return@execute
+                }
+                val (layout, handGeometry) = profiles
+                if (probe == null || !handGeometry.calibrated) {
+                    throw LayoutNotCalibratedException("resolution $lastSize")
+                }
+                GameA11yService.instance?.overlay?.updateStatus("红藤运行中")
+                val engine = PpOcrV6Engine(modelDir, cachedFrameProvider, detLimitSideLen = 1600, intraOpThreads = 4).also { ocrEngine = it }
                 if (!engine.hasModels()) {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${modelDir.absolutePath}")
                     return@execute
                 }
                 val recognizer = HandCardRecognizer(handGeometry, MobileRankTemplates.load2688x1216())
                 val ocrPort = object : ScreenOcrPort by engine {
-                    override fun readFullScreen(): List<OcrLine> =
-                        engine.readFullScreen().filterNot {
+                    override fun readFullScreen(): List<OcrLine> {
+                        frameProvider() ?: return emptyList()
+                        return engine.readFullScreen().filterNot {
                             "UID" in it.text.uppercase(Locale.ROOT) ||
                                 (it.cx < layout.uidCornerMaxX && it.cy > layout.uidCornerMinY)
                         }
+                    }
+
+                    override fun readNumber(region: Rect, freshFrame: Boolean): Int? {
+                        if (freshFrame) frameProvider() ?: return null
+                        return engine.readNumber(region, freshFrame)
+                    }
 
                     override fun readMoney(freshFrame: Boolean): Int? {
+                        if (freshFrame) frameProvider() ?: return null
                         val rect = layout.requireRect(layout.moneyRect, "moneyRect")
                         return engine.readMoneyInRect(rect)
                             ?: layout.moneyFallbackRect?.let { engine.readMoneyInRect(it) }
@@ -250,7 +314,7 @@ class RunnerForegroundService : Service() {
                 }
                 val store = JsonStateStore(filesDir, json)
                 val stop = object : StopSignal {
-                    override fun isStopRequested(): Boolean = stopFlag.get()
+                    override fun isStopRequested(): Boolean = isStopped()
                 }
                 val input = HumanizedInputPort(rawInput)
                 val clock = HumanizedClock(baseClock)
@@ -262,16 +326,16 @@ class RunnerForegroundService : Service() {
             } catch (e: Exception) {
                 appendLog("运行中止: ${e::class.simpleName}: ${e.message}")
             } finally {
+                clearStopFlag(this)
                 ocrEngine?.close()
                 ocrEngine = null
                 runningFlag.set(false)
                 wakeLock?.setActive(false)
                 GameA11yService.instance?.overlay?.dismiss()
-                updateRunningPref(false)
+                updateRunningState(false)
                 stopSelf()
             }
         }
-        updateRunningPref(true)
     }
 
     private fun captureCurrentFrame(): RgbImage? {
@@ -340,7 +404,10 @@ class RunnerForegroundService : Service() {
         }
     }
 
-    private fun updateRunningPref(running: Boolean) {
+    private fun updateRunningState(running: Boolean) {
+        runCatching {
+            File(filesDir, STATUS_FILE).writeText(if (running) "running" else "idle", Charsets.UTF_8)
+        }
         getSharedPreferences(PREFS_STATUS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_RUNNING, running)
             .apply()
@@ -382,8 +449,23 @@ class RunnerForegroundService : Service() {
         const val PREFS_STATUS = "sp_runner_status"
         const val KEY_RUNNING = "running"
         const val LOG_FILE = "runner.log"
+        private const val STATUS_FILE = "runner.status"
+        private const val STOP_FLAG_FILE = "runner.stop"
         private const val CHANNEL_ID = "sp_runner"
         private const val NOTIFICATION_ID = 2001
+
+        fun isRunning(context: Context): Boolean =
+            runCatching {
+                File(context.filesDir, STATUS_FILE).readText(Charsets.UTF_8).trim() == "running"
+            }.getOrDefault(false)
+
+        fun writeStopFlag(context: Context) {
+            runCatching { File(context.filesDir, STOP_FLAG_FILE).writeText("1", Charsets.UTF_8) }
+        }
+
+        fun clearStopFlag(context: Context) {
+            runCatching { File(context.filesDir, STOP_FLAG_FILE).delete() }
+        }
 
         fun selectProfiles(frame: RgbImage?): Pair<LayoutProfile, HandGeometryProfile> =
             if (frame != null && frame.width == 2688 && frame.height == 1216) {

@@ -39,7 +39,7 @@ object A11yKeeper {
         val app = context.applicationContext
         val currentPlan = plan ?: KeeperPlan(app.packageName, GameA11yService::class.java.name).also { plan = it }
         val on = isEnabled(app)
-        val connected = GameA11yService.isConnected()
+        val connected = GameA11yService.isEnabledInSystem(app)
         val hasPerm = on && !connected && granted(app)
         val list = if (hasPerm) read(app) else null
         val step = currentPlan.next(on, hasPerm, list, connected, SystemClock.elapsedRealtime())
