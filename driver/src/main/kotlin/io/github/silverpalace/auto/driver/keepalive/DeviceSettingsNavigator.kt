@@ -2,7 +2,7 @@ package io.github.silverpalace.auto.driver.keepalive
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -21,8 +21,8 @@ object DeviceSettingsNavigator {
     fun classifyInstallSource(sdkInt: Int, packageSource: Int?): SideloadRestriction {
         if (sdkInt < Build.VERSION_CODES.TIRAMISU) return SideloadRestriction.NONE
         return when (packageSource) {
-            PackageManager.PACKAGE_SOURCE_LOCAL_FILE,
-            PackageManager.PACKAGE_SOURCE_DOWNLOADED_FILE,
+            PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE,
+            PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE,
             -> SideloadRestriction.MAYBE_RESTRICTED
             else -> SideloadRestriction.NONE
         }

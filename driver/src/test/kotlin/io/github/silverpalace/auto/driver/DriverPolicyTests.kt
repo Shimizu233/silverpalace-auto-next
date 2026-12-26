@@ -1,6 +1,6 @@
 package io.github.silverpalace.auto.driver
 
-import android.content.pm.PackageManager
+import android.content.pm.PackageInstaller
 import io.github.silverpalace.auto.driver.a11y.HealAction
 import io.github.silverpalace.auto.driver.a11y.HealScheduler
 import io.github.silverpalace.auto.driver.keepalive.DeviceSettingsNavigator
@@ -83,19 +83,19 @@ class DriverPolicyTests {
     fun deviceSettingsNavigatorClassifiesSideloadSources() {
         assertEquals(
             DeviceSettingsNavigator.SideloadRestriction.NONE,
-            DeviceSettingsNavigator.classifyInstallSource(32, PackageManager.PACKAGE_SOURCE_LOCAL_FILE),
+            DeviceSettingsNavigator.classifyInstallSource(32, PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE),
         )
         assertEquals(
             DeviceSettingsNavigator.SideloadRestriction.MAYBE_RESTRICTED,
-            DeviceSettingsNavigator.classifyInstallSource(35, PackageManager.PACKAGE_SOURCE_LOCAL_FILE),
+            DeviceSettingsNavigator.classifyInstallSource(35, PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE),
         )
         assertEquals(
             DeviceSettingsNavigator.SideloadRestriction.MAYBE_RESTRICTED,
-            DeviceSettingsNavigator.classifyInstallSource(35, PackageManager.PACKAGE_SOURCE_DOWNLOADED_FILE),
+            DeviceSettingsNavigator.classifyInstallSource(35, PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE),
         )
         assertEquals(
             DeviceSettingsNavigator.SideloadRestriction.NONE,
-            DeviceSettingsNavigator.classifyInstallSource(35, PackageManager.PACKAGE_SOURCE_STORE),
+            DeviceSettingsNavigator.classifyInstallSource(35, PackageInstaller.PACKAGE_SOURCE_STORE),
         )
     }
 
