@@ -150,9 +150,9 @@ class PilotEngine(
         return balance
     }
 
-    fun stableMoney(): Int? {
-        val a = ocr.readMoney(freshFrame = true)
-        clock.sleepMs(300L)
+    fun stableMoney(freshFirst: Boolean = false): Int? {
+        val a = ocr.readMoney(freshFrame = freshFirst)
+        clock.sleepMs(250L)
         val b = ocr.readMoney(freshFrame = true)
         return if (a != null && a == b && a in 0..150) a else null
     }
@@ -331,30 +331,28 @@ class PilotEngine(
     }
 
     private fun selectCards(desired: List<Int>, before: List<RecognizedCard>) {
+        // handleHand() verified `again` has no selected cards, so tap desired indices upfront.
+        for (i in desired.sorted()) {
+            val c = before[i - 1]
+            click(c.x, c.y, 130L)
+        }
         if (!config.verifySelection) {
-            for (i in desired.sorted()) {
-                val c = before[i - 1]
-                click(c.x, c.y, 130L)
-            }
             clock.sleepMs(360L)
             return
         }
         val desiredSet = desired.toSet()
         var got: Set<Int>? = null
         for (attempt in 0 until 4) {
-            clock.sleepMs(360L)
-            val h = handReader.readHand(waitStable = false)
-            got = handReader.verifySelection(desired, before)
-            if (got == null) continue
-            if (attempt > 0 || got.isNotEmpty()) {
-                clock.sleepMs(220L)
-                val other = handReader.readHand(waitStable = false)
-                val confirmed = handReader.verifySelection(desired, before)
-                if (other.size != h.size || confirmed != got) {
-                    got = null
-                    continue
-                }
+            clock.sleepMs(300L)
+            val (h, scanned) = handReader.scanSelection(before)
+            if (scanned == null) continue
+            clock.sleepMs(180L)
+            val (other, confirmed) = handReader.scanSelection(before)
+            if (other.size != h.size || confirmed != scanned) {
+                got = null
+                continue
             }
+            got = scanned
             if (got == desiredSet) return
             if (attempt == 3 || desiredSet.any { it !in 1..h.size }) break
             for (i in ((got - desiredSet) + (desiredSet - got)).sorted()) {
@@ -452,7 +450,7 @@ class PilotEngine(
 
         val move = if (config.enhanced) {
             if (st.balanceRound != rnd) {
-                val money = ocr.readMoney(freshFrame = true)
+                val money = ocr.readMoney(freshFrame = false)
                 st = st.copy(
                     money = money?.takeIf { it in 0..150 },
                     balanceRound = rnd,
@@ -552,7 +550,7 @@ class PilotEngine(
                     }
                     if (!hasReroll) return true
                     click(rerollBtn, 1550L)
-                    if (stableMoney() != money - 4 - rerolls) {
+                    if (stableMoney(freshFirst = true) != money - 4 - rerolls) {
                         log("更换未确认")
                         return false
                     }
@@ -568,9 +566,11 @@ class PilotEngine(
                             return shopReady(ocr.readFullScreen())
                         }
                         money = stableMoney() ?: return false
+                        lines = ocr.readFullScreen()
+                        if (!shopReady(lines) || money < item.price) return false
+                    } else if (money < item.price) {
+                        return false
                     }
-                    lines = ocr.readFullScreen()
-                    if (!shopReady(lines) || money < item.price) return false
                     val verify = parseShopSlot(lines, btnPos)
                     if (verify == null || verify.name != item.name || verify.price != item.price) {
                         log("购买前核对失败 ${item.name}")

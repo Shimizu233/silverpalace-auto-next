@@ -138,7 +138,15 @@ class RunnerForegroundService : Service() {
 
         worker.execute {
             try {
-                val frameProvider: () -> RgbImage? = { captureCurrentFrame() }
+                var latestFrame: RgbImage? = null
+                var latestFrameAtMs = 0L
+                val frameProvider: () -> RgbImage? = {
+                    captureCurrentFrame()?.also {
+                        latestFrame = it
+                        latestFrameAtMs = SystemClock.uptimeMillis()
+                    }
+                }
+                val cachedFrameProvider: () -> RgbImage? = { latestFrame ?: frameProvider() }
                 val probe = frameProvider()
                 val (layout, handGeometry) = selectProfiles(probe)
                 if (!handGeometry.calibrated) {
@@ -154,7 +162,7 @@ class RunnerForegroundService : Service() {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${targetDir.absolutePath}")
                     return@execute
                 }
-                val engine = PpOcrV6Engine(modelDir, frameProvider, detLimitSideLen = 1600).also { ocrEngine = it }
+                val engine = PpOcrV6Engine(modelDir, cachedFrameProvider, detLimitSideLen = 1600).also { ocrEngine = it }
                 if (!engine.hasModels()) {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${modelDir.absolutePath}")
                     return@execute
@@ -205,6 +213,15 @@ class RunnerForegroundService : Service() {
                     override fun readHand(waitStable: Boolean): List<RecognizedCard> {
                         var prevSig: List<Pair<Int, Card>>? = null
                         var last: List<RecognizedCard> = emptyList()
+                        val cached = latestFrame
+                        if (waitStable && cached != null && SystemClock.uptimeMillis() - latestFrameAtMs < 1_500L) {
+                            val cards = recognizer.readHand(cached)
+                            last = cards
+                            if (cards.isNotEmpty()) {
+                                prevSig = cards.map { it.x to it.card }
+                                SystemClock.sleep(350L)
+                            }
+                        }
                         val tries = if (waitStable) 8 else 1
                         repeat(tries) {
                             val frame = frameProvider() ?: return last
@@ -213,15 +230,18 @@ class RunnerForegroundService : Service() {
                             val sig = cards.map { it.x to it.card }
                             if (!waitStable || (sig == prevSig && cards.isNotEmpty())) return cards
                             prevSig = sig
-                            SystemClock.sleep(600L)
+                            SystemClock.sleep(350L)
                         }
                         return last
                     }
 
-                    override fun verifySelection(desired: List<Int>, before: List<RecognizedCard>): Set<Int>? {
-                        val frame = frameProvider() ?: return null
+                    override fun verifySelection(desired: List<Int>, before: List<RecognizedCard>): Set<Int>? =
+                        scanSelection(before).second
+
+                    override fun scanSelection(before: List<RecognizedCard>): Pair<List<RecognizedCard>, Set<Int>?> {
+                        val frame = frameProvider() ?: return emptyList<RecognizedCard>() to null
                         val current = recognizer.readHand(frame)
-                        return recognizer.checkedSelection(frame, current, before)
+                        return current to recognizer.checkedSelection(frame, current, before)
                     }
                 }
                 val logger = object : RunLogger {

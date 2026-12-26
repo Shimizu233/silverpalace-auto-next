@@ -22,6 +22,10 @@ interface ScreenOcrPort {
 interface HandReaderPort {
     fun readHand(waitStable: Boolean = true): List<RecognizedCard>
     fun verifySelection(desired: List<Int>, before: List<RecognizedCard>): Set<Int>?
+
+    /** Capture once and return both the recognized hand and verified raised indices from the exact same frame. */
+    fun scanSelection(before: List<RecognizedCard>): Pair<List<RecognizedCard>, Set<Int>?> =
+        readHand(waitStable = false) to verifySelection(emptyList(), before)
 }
 
 interface InputPort {
