@@ -7,6 +7,7 @@ import io.github.silverpalace.auto.core.model.Point
 import io.github.silverpalace.auto.core.model.RecognizedCard
 import io.github.silverpalace.auto.core.model.Rect
 import io.github.silverpalace.auto.core.text.PrivacyScrubber
+import io.github.silverpalace.auto.core.text.TraditionalToSimplified
 import kotlin.math.roundToLong
 import kotlin.random.Random
 
@@ -17,6 +18,19 @@ interface ScreenOcrPort {
     fun readMoney(freshFrame: Boolean = true): Int?
     fun readShopPrice(slotCenter: Point): Int?
     fun readSellPrice(sellBtnCenter: Point): Int?
+}
+
+/**
+ * Wraps any [ScreenOcrPort] to normalize Traditional Chinese OCR lines into Simplified Chinese.
+ */
+class NormalizingScreenOcrPort(
+    private val delegate: ScreenOcrPort,
+) : ScreenOcrPort by delegate {
+    override fun readFullScreen(): List<OcrLine> =
+        TraditionalToSimplified.normalizeLines(delegate.readFullScreen())
+
+    override fun readRegion(region: Rect, upscale: Int): List<OcrLine> =
+        TraditionalToSimplified.normalizeLines(delegate.readRegion(region, upscale))
 }
 
 interface HandReaderPort {

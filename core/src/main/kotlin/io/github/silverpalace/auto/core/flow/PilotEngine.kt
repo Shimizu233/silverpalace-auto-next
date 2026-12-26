@@ -20,6 +20,7 @@ import io.github.silverpalace.auto.core.model.ShopItem
 import io.github.silverpalace.auto.core.model.ShopSlotLayout
 import io.github.silverpalace.auto.core.text.NameChecker
 import io.github.silverpalace.auto.core.text.TargetGuard
+import io.github.silverpalace.auto.core.text.TraditionalToSimplified
 import kotlin.math.abs
 
 /**
@@ -64,10 +65,10 @@ class PilotEngine(
     private fun click(point: Point, delayMs: Long = 700L) = click(point.x, point.y, delayMs)
 
     fun compactText(lines: List<OcrLine>): String =
-        lines.joinToString("|") { it.text.replace(" ", "").replace("／", "/") }
+        lines.joinToString("|") { TraditionalToSimplified.normalize(it.text).replace(" ", "").replace("／", "/") }
 
     fun parseStatus(lines: List<OcrLine>): Map<String, String> {
-        val text = lines.joinToString(" | ") { it.text }
+        val text = lines.joinToString(" | ") { TraditionalToSimplified.normalize(it.text) }
         val result = HashMap<String, String>()
         for ((key, regex) in STATUS_PATTERNS) {
             val match = regex.find(text)
@@ -178,17 +179,17 @@ class PilotEngine(
         val x = slotCenter.x
         val y = slotCenter.y
         val emptyRect = Rect(x + sl.emptyRectOffset.left, y + sl.emptyRectOffset.top, x + sl.emptyRectOffset.right, y + sl.emptyRectOffset.bottom)
-        if (lines.any { "暂无道具" in it.text && it.cx > emptyRect.left && it.cx < emptyRect.right && it.cy > emptyRect.top && it.cy < emptyRect.bottom }) {
+        if (lines.any { "暂无道具" in TraditionalToSimplified.normalize(it.text) && it.cx > emptyRect.left && it.cx < emptyRect.right && it.cy > emptyRect.top && it.cy < emptyRect.bottom }) {
             return null
         }
         val names = lines.filter {
             abs(it.cx - (x + sl.titleOffsetX)) <= sl.titleTolX &&
                 abs(it.cy - (y + sl.titleOffsetY)) <= sl.titleTolY
-        }.map { it.text }
+        }.map { TraditionalToSimplified.normalize(it.text) }
         val descRect = Rect(x + sl.descRectOffset.left, y + sl.descRectOffset.top, x + sl.descRectOffset.right, y + sl.descRectOffset.bottom)
         val desc = lines.filter {
             it.cx > descRect.left && it.cx < descRect.right && it.cy > descRect.top && it.cy < descRect.bottom
-        }.joinToString("") { it.text.replace(" ", "") }
+        }.joinToString("") { TraditionalToSimplified.normalize(it.text).replace(" ", "") }
 
         var check = nameChecker.shopName(if (names.size == 1) names[0] else "", desc, knownShopNames)
         val rawTitle = if (names.size == 1) NameChecker.hanzi(names[0]) else ""
@@ -217,25 +218,25 @@ class PilotEngine(
 
     fun saleButton(pop: List<OcrLine>, y: Int, name: String, held: List<String>): OcrLine? {
         val kl = layout.requireValue(layout.knowerList, "knowerList")
-        val allText = pop.joinToString("") { it.text.replace(" ", "") }
+        val allText = pop.joinToString("") { TraditionalToSimplified.normalize(it.text).replace(" ", "") }
         if (MarketPolicy.saleStatus(allText) == false) return null
         val buttons = pop.filter {
             abs(it.cx - kl.sellBtnExpectedX) < kl.sellBtnTolX &&
                 abs(it.cy - y) <= kl.sellBtnTolY &&
-                it.text.trim() in SELL_LABELS
+                TraditionalToSimplified.normalize(it.text).trim() in SELL_LABELS
         }
         if (buttons.size != 1) return null
         val btn = buttons[0]
         val titles = pop.filter {
             abs(it.cx - kl.sellTitleExpectedX) < kl.sellTitleTolX &&
                 abs(it.cy - btn.cy - kl.sellTitleOffsetY) < kl.sellTitleTolY
-        }.map { it.text.replace(" ", "") }
+        }.map { TraditionalToSimplified.normalize(it.text).replace(" ", "") }
         val desc = pop.filter {
             it.cx in (kl.sellDescMinX + 1) until kl.sellDescMaxX &&
                 it.cx - kl.sellDescCharWidthPx * it.text.replace(" ", "").length < kl.sellDescLeftEdgeMaxX &&
                 it.cy in (btn.cy + kl.sellDescOffsetYTop + 1) until (btn.cy + kl.sellDescOffsetYBottom)
         }.sortedWith(compareBy<OcrLine> { it.cy }.thenBy { it.cx })
-            .joinToString("") { it.text }
+            .joinToString("") { TraditionalToSimplified.normalize(it.text) }
 
         var check = nameChecker.heldName(if (titles.size == 1) titles[0] else "", desc, held)
         if (check.name == null) {

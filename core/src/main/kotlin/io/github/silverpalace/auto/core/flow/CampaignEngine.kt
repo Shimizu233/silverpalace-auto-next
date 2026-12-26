@@ -6,6 +6,7 @@ import io.github.silverpalace.auto.core.model.LayoutNotCalibratedException
 import io.github.silverpalace.auto.core.model.LayoutProfile
 import io.github.silverpalace.auto.core.model.OcrLine
 import io.github.silverpalace.auto.core.model.Point
+import io.github.silverpalace.auto.core.text.TraditionalToSimplified
 import kotlin.math.abs
 
 /**
@@ -26,10 +27,10 @@ class CampaignEngine(
         private set
 
     private fun compactText(lines: List<OcrLine>): String =
-        lines.joinToString("|") { it.text.replace(" ", "") }
+        lines.joinToString("|") { TraditionalToSimplified.normalize(it.text).replace(" ", "") }
 
     private fun findButton(lines: List<OcrLine>, name: String): OcrLine? =
-        lines.firstOrNull { it.text.replace(" ", "") == name }
+        lines.firstOrNull { TraditionalToSimplified.normalize(it.text).replace(" ", "") == name }
 
     private fun click(point: Point, waitUnits: Int = 4) {
         if (stopSignal.isStopRequested()) throw StopRequestedException()
@@ -389,16 +390,19 @@ class CampaignEngine(
         private val LOCKED_REGEX = Regex("未解锁|解锁条件")
 
         fun isCharacterCleared(text: String): Boolean {
-            val match = CLEARED_ALL_REGEX.find(text) ?: return false
+            val norm = TraditionalToSimplified.normalize(text)
+            val match = CLEARED_ALL_REGEX.find(norm) ?: return false
             val cleared = match.groupValues[1].toIntOrNull() ?: return false
             val total = match.groupValues[2].toIntOrNull() ?: return false
             return total > 0 && cleared >= total
         }
 
-        fun characterRules(text: String): CharacterRules =
-            CharacterRules(
-                noFace = "没有人物" in text,
-                moonFeather = "库拉蒂" in text || ("26张月亮" in text && "26张羽毛" in text),
+        fun characterRules(text: String): CharacterRules {
+            val norm = TraditionalToSimplified.normalize(text)
+            return CharacterRules(
+                noFace = "没有人物" in norm,
+                moonFeather = "库拉蒂" in norm || ("26张月亮" in norm && "26张羽毛" in norm),
             )
+        }
     }
 }

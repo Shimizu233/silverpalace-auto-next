@@ -95,11 +95,13 @@ class NameChecker(refDescriptions: Map<String, String> = loadDefaultRefs()) {
         private val NON_HANZI_REGEX = Regex("[^一-鿿]")
 
         fun core(text: String?): String {
-            val normalized = Normalizer.normalize(WHITESPACE_REGEX.replace(text.orEmpty(), ""), Normalizer.Form.NFKC)
+            val simplified = TraditionalToSimplified.normalize(text.orEmpty())
+            val normalized = Normalizer.normalize(WHITESPACE_REGEX.replace(simplified, ""), Normalizer.Form.NFKC)
             return normalized.split(EDITION_REGEX, limit = 2)[0]
         }
 
-        fun hanzi(text: String?): String = NON_HANZI_REGEX.replace(text.orEmpty(), "")
+        fun hanzi(text: String?): String =
+            NON_HANZI_REGEX.replace(TraditionalToSimplified.normalize(text.orEmpty()), "")
 
         fun editDistance(a: String, b: String): Int {
             val d = IntArray(b.length + 1) { it }
