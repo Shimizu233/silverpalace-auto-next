@@ -86,7 +86,7 @@ class RunnerForegroundService : Service() {
             ACTION_STOP -> requestStop("收到停止指令")
             ACTION_START -> {
                 val config = RunConfig(
-                    enhanced = intent.getBooleanExtra(EXTRA_ENHANCED, false),
+                    enhanced = intent.getBooleanExtra(EXTRA_ENHANCED, true),
                     verifySelection = intent.getBooleanExtra(EXTRA_VERIFY_SELECTION, true),
                     claimRewards = intent.getBooleanExtra(EXTRA_CLAIM_REWARDS, true),
                     oneCharacter = intent.getBooleanExtra(EXTRA_ONE_CHARACTER, false),

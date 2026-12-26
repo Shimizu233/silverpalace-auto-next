@@ -141,7 +141,7 @@ private fun DashboardScreen(
     onRefresh: () -> Unit,
 ) {
     val snap = remember(refreshKey) { readSnapshot(activity, shizukuBridge) }
-    var enhanced by remember { mutableStateOf(false) }
+    var enhanced by remember { mutableStateOf(true) }
     var claimRewards by remember { mutableStateOf(true) }
     var oneCharacter by remember { mutableStateOf(false) }
     var kuratiFlush by remember { mutableStateOf(false) }
@@ -240,7 +240,7 @@ private fun DashboardScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("红藤秘弈运行参数", style = MaterialTheme.typography.titleMedium)
-                ToggleRow("E_s 新策略（测试，满槽可能换卡）", enhanced) { enhanced = it }
+                ToggleRow("E_s 新策略（默认开启，满槽可能换卡）", enhanced) { enhanced = it }
                 ToggleRow("自动领奖（消耗行程）", claimRewards) { claimRewards = it }
                 ToggleRow("选牌后二次校验", verifySelection) { verifySelection = it }
                 ToggleRow("当前角色 3/3 后停止", oneCharacter) { oneCharacter = it }

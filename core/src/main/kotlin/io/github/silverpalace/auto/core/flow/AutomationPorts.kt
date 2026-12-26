@@ -92,7 +92,7 @@ interface RunLogger {
 }
 
 data class RunConfig(
-    val enhanced: Boolean = false,
+    val enhanced: Boolean = true,
     val verifySelection: Boolean = true,
     val claimRewards: Boolean = true,
     val oneCharacter: Boolean = false,
