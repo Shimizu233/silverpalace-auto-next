@@ -27,6 +27,7 @@ class ShizukuBridge(private val context: Context) {
     private var remote: IBinder? = null
 
     private var connection: ServiceConnection? = null
+    private var permissionListener: Shizuku.OnRequestPermissionResultListener? = null
 
     @Suppress("DEPRECATION")
     private val serviceVersion: Int by lazy {
@@ -79,7 +80,21 @@ class ShizukuBridge(private val context: Context) {
         return remote?.isBinderAlive == true
     }
 
+    fun registerPermissionListener(onResult: () -> Unit) {
+        unregisterPermissionListener()
+        val listener = Shizuku.OnRequestPermissionResultListener { _, _ -> onResult() }
+        permissionListener = listener
+        runCatching { Shizuku.addRequestPermissionResultListener(listener) }
+    }
+
+    fun unregisterPermissionListener() {
+        val listener = permissionListener ?: return
+        permissionListener = null
+        runCatching { Shizuku.removeRequestPermissionResultListener(listener) }
+    }
+
     fun disconnect() {
+        unregisterPermissionListener()
         val conn = connection ?: return
         connection = null
         remote = null

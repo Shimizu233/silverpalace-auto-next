@@ -53,16 +53,11 @@ import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
 import io.github.silverpalace.auto.driver.privileged.ShizukuBridge
 import io.github.silverpalace.auto.driver.privileged.ShizukuState
 import kotlinx.coroutines.delay
-import rikka.shizuku.Shizuku
 import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var shizukuBridge: ShizukuBridge
     private val refreshTick = mutableStateOf(0)
-
-    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
-        runOnUiThread { refreshTick.value++ }
-    }
 
     private val notifyPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -101,7 +96,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         shizukuBridge = ShizukuBridge(this)
-        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
+        shizukuBridge.registerPermissionListener {
+            runOnUiThread { refreshTick.value++ }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -127,7 +124,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         shizukuBridge.disconnect()
         super.onDestroy()
     }
