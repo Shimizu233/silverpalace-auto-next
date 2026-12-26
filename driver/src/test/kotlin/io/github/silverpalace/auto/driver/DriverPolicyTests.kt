@@ -1,16 +1,14 @@
 package io.github.silverpalace.auto.driver
 
-import android.app.AppOpsManager
-import io.github.silverpalace.auto.driver.a11y.CaptureVisibility
-import io.github.silverpalace.auto.driver.a11y.KeeperPlan
-import io.github.silverpalace.auto.driver.keepalive.RestrictedSettings
-import io.github.silverpalace.auto.driver.keepalive.ThermalPolicy
-import io.github.silverpalace.auto.driver.keepalive.VendorSettings
+import android.content.pm.PackageManager
+import io.github.silverpalace.auto.driver.a11y.HealAction
+import io.github.silverpalace.auto.driver.a11y.HealScheduler
+import io.github.silverpalace.auto.driver.keepalive.DeviceSettingsNavigator
+import io.github.silverpalace.auto.driver.keepalive.ThermalThrottleGuard
 import io.github.silverpalace.auto.driver.ocr.PpOcrV6Engine
 import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -21,78 +19,84 @@ import java.security.MessageDigest
 
 class DriverPolicyTests {
     @Test
-    fun keeperPlanAddZombieRebindAndBackoff() {
+    fun healSchedulerEnablesCyclesAndBacksOff() {
         val pkg = "io.github.silverpalace.auto"
-        val cls = "$pkg.driver.a11y.GameA11yService"
-        val other = "com.example.tool/.OtherService"
-        val plan = KeeperPlan(pkg, cls)
+        val svc = "$pkg.driver.a11y.GameA11yService"
+        val component = "$pkg/$svc"
+        val other = "com.example.helper/.SampleService"
+        val scheduler = HealScheduler(component)
 
-        assertEquals(KeeperPlan.Step.ADD, plan.next(on = true, granted = true, list = other, connected = false, now = 0L))
-        assertEquals("$other:$pkg/$cls", plan.withMe(other))
-        assertEquals(other, plan.withoutMe("$other:$pkg/$cls"))
+        assertEquals(
+            HealAction.ENABLE,
+            scheduler.decide(true, true, other, serviceActive = false, uptimeMs = 0L),
+        )
+        assertEquals("$other:$component", scheduler.appendService(other))
+        assertEquals(other, scheduler.removeService("$other:$component"))
 
         // Backoff blocks immediate repeat.
-        assertEquals(KeeperPlan.Step.NONE, plan.next(on = true, granted = true, list = other, connected = false, now = 1_000L))
-
-        // Zombie state (listed but unbound for 10 s) triggers REBIND after backoff.
-        assertEquals(KeeperPlan.Step.NONE, plan.next(on = true, granted = true, list = "$pkg/$cls", connected = false, now = 6_000L))
-        assertEquals(KeeperPlan.Step.REBIND, plan.next(on = true, granted = true, list = "$pkg/$cls", connected = false, now = 16_000L))
-
-        // Connected for 60 s resets backoff.
-        assertEquals(KeeperPlan.Step.NONE, plan.next(on = true, granted = true, list = "$pkg/$cls", connected = true, now = 20_000L))
-        assertEquals(KeeperPlan.Step.NONE, plan.next(on = true, granted = true, list = "$pkg/$cls", connected = true, now = 81_000L))
-        assertEquals(KeeperPlan.Step.ADD, plan.next(on = true, granted = true, list = "", connected = false, now = 82_000L))
+        assertEquals(
+            HealAction.SKIP,
+            scheduler.decide(true, true, other, serviceActive = false, uptimeMs = 3_000L),
+        )
+        // Listed but unbound waits for rebindWaitMs before cycling.
+        assertEquals(
+            HealAction.SKIP,
+            scheduler.decide(true, true, component, serviceActive = false, uptimeMs = 11_000L),
+        )
+        assertEquals(
+            HealAction.CYCLE_REBIND,
+            scheduler.decide(true, true, component, serviceActive = false, uptimeMs = 22_000L),
+        )
+        // Stable connection for 60s resets backoff.
+        assertEquals(
+            HealAction.SKIP,
+            scheduler.decide(true, true, component, serviceActive = true, uptimeMs = 25_000L),
+        )
+        assertEquals(
+            HealAction.SKIP,
+            scheduler.decide(true, true, component, serviceActive = true, uptimeMs = 86_000L),
+        )
+        assertEquals(
+            HealAction.ENABLE,
+            scheduler.decide(true, true, "", serviceActive = false, uptimeMs = 87_000L),
+        )
     }
 
     @Test
-    fun restrictedSettingsStatesAcrossAndroidVersions() {
-        assertEquals(RestrictedSettings.CLEAR, RestrictedSettings.state(32, AppOpsManager.MODE_ERRORED, 3))
-        assertEquals(RestrictedSettings.CLEAR, RestrictedSettings.state(33, AppOpsManager.MODE_ALLOWED, 3))
-        assertEquals(RestrictedSettings.GUARDED, RestrictedSettings.state(33, AppOpsManager.MODE_ERRORED, 3))
-        assertEquals(RestrictedSettings.ACKNOWLEDGED, RestrictedSettings.state(33, AppOpsManager.MODE_IGNORED, 3))
-        assertEquals(RestrictedSettings.GUARDED, RestrictedSettings.state(35, AppOpsManager.MODE_DEFAULT, 3))
-        assertEquals(RestrictedSettings.GUARDED, RestrictedSettings.state(35, AppOpsManager.MODE_DEFAULT, 4))
-        assertEquals(RestrictedSettings.CLEAR, RestrictedSettings.state(35, AppOpsManager.MODE_DEFAULT, 2))
-        assertNull(RestrictedSettings.state(35, AppOpsManager.MODE_DEFAULT, null))
+    fun thermalThrottleGuardDelaysRecoveryAndIgnoresInvalidStatus() {
+        val guard = ThermalThrottleGuard(coolDownWindowMs = 45_000L, throttledExtraDelayMs = 400L)
+        assertFalse(guard.onThermalStatus(99, 1_000L))
+        assertEquals(0L, guard.extraSleepMs(1_000L))
+
+        assertTrue(guard.onThermalStatus(2, 2_000L))
+        assertTrue(guard.throttled)
+        assertEquals(400L, guard.extraSleepMs(3_000L))
+
+        // Brief cooling does not release throttling prematurely.
+        assertFalse(guard.onThermalStatus(0, 5_000L))
+        assertEquals(400L, guard.extraSleepMs(49_999L))
+        assertEquals(0L, guard.extraSleepMs(50_000L))
+        assertFalse(guard.throttled)
     }
 
     @Test
-    fun vendorSettingsChecksHuaweiBeforeHonor() {
-        assertEquals(VendorSettings.HUAWEI, VendorSettings.vendorOf("HUAWEI", "HONOR"))
-        assertEquals(VendorSettings.HONOR, VendorSettings.vendorOf("HONOR", "HONOR"))
-        assertEquals(VendorSettings.XIAOMI, VendorSettings.vendorOf("Xiaomi", "Redmi"))
-        assertEquals(VendorSettings.VIVO, VendorSettings.vendorOf("vivo", "iQOO"))
-        assertEquals(VendorSettings.OPPO, VendorSettings.vendorOf("OnePlus", "OnePlus"))
-        assertEquals(VendorSettings.SAMSUNG, VendorSettings.vendorOf("samsung", "samsung"))
-        assertNull(VendorSettings.vendorOf("Google", "google"))
-        assertTrue(VendorSettings.pages(VendorSettings.XIAOMI, VendorSettings.Switch.AUTOSTART).isNotEmpty())
-        assertTrue(VendorSettings.pages(VendorSettings.VIVO, VendorSettings.Switch.BACKGROUND).isNotEmpty())
-    }
-
-    @Test
-    fun thermalPolicyHysteresisAndUnknownIgnored() {
-        val policy = ThermalPolicy(recoveryMs = 30_000L)
-        assertFalse(policy.update(99, 1_000L))
-        assertTrue(policy.update(ThermalPolicy.MODERATE, 2_000L))
-        assertTrue(policy.lightweight)
-        assertTrue(policy.update(0, 5_000L))
-        assertTrue(policy.lightweight)
-        assertFalse(policy.advance(34_999L))
-        assertTrue(policy.advance(35_000L))
-        assertFalse(policy.lightweight)
-    }
-
-    @Test
-    fun captureVisibilityRefCounting() {
-        val vis = CaptureVisibility()
-        assertFalse(vis.hidden)
-        assertTrue(vis.update(true))
-        assertFalse(vis.update(true))
-        assertTrue(vis.hidden)
-        assertFalse(vis.update(false))
-        assertTrue(vis.hidden)
-        assertTrue(vis.update(false))
-        assertFalse(vis.hidden)
+    fun deviceSettingsNavigatorClassifiesSideloadSources() {
+        assertEquals(
+            DeviceSettingsNavigator.SideloadRestriction.NONE,
+            DeviceSettingsNavigator.classifyInstallSource(32, PackageManager.PACKAGE_SOURCE_LOCAL_FILE),
+        )
+        assertEquals(
+            DeviceSettingsNavigator.SideloadRestriction.MAYBE_RESTRICTED,
+            DeviceSettingsNavigator.classifyInstallSource(35, PackageManager.PACKAGE_SOURCE_LOCAL_FILE),
+        )
+        assertEquals(
+            DeviceSettingsNavigator.SideloadRestriction.MAYBE_RESTRICTED,
+            DeviceSettingsNavigator.classifyInstallSource(35, PackageManager.PACKAGE_SOURCE_DOWNLOADED_FILE),
+        )
+        assertEquals(
+            DeviceSettingsNavigator.SideloadRestriction.NONE,
+            DeviceSettingsNavigator.classifyInstallSource(35, PackageManager.PACKAGE_SOURCE_STORE),
+        )
     }
 
     @Test

@@ -6,13 +6,17 @@ import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.Rect as AndroidRect
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityWindowInfo
+import io.github.silverpalace.auto.driver.capture.ScreenProjectionService
 import io.github.silverpalace.auto.driver.capture.looksBlack
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
@@ -45,11 +49,12 @@ class GameA11yService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        ScreenProjectionService.clearStaleStatusIfInactive(this)
         overlay = ControlPillOverlay(this, useAccessibilityOverlay = true) {
             onStopCallback?.invoke()
         }
-        if (A11yKeeper.granted(this)) {
-            A11yKeeper.setEnabled(this, true)
+        if (AccessibilityAutoHealer.hasWriteSecureSettings(this)) {
+            AccessibilityAutoHealer.setAutoHealEnabled(this, true)
         }
     }
 
@@ -98,9 +103,16 @@ class GameA11yService : AccessibilityService() {
 
     fun findTargetGameWindowId(packages: Set<String> = TARGET_PACKAGES): Int? {
         val list = windows ?: return null
-        return list.firstOrNull { win ->
+        list.firstOrNull { win ->
             val pkg = win.root?.packageName?.toString()
             pkg != null && pkg in packages
+        }?.let { return it.id }
+        // Unreal Engine surfaces often omit AccessibilityNodeInfo root; fall back to fullscreen landscape app window.
+        val bounds = AndroidRect()
+        return list.firstOrNull { win ->
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@firstOrNull false
+            win.getBoundsInScreen(bounds)
+            bounds.width() > bounds.height() && bounds.width() >= 1_200
         }?.id
     }
 
@@ -112,21 +124,27 @@ class GameA11yService : AccessibilityService() {
                 val (winBmp, winErr) = captureOnce(timeoutMs) { cb ->
                     takeScreenshotOfWindow(targetWindowId, callbackExecutor, cb)
                 }
-                if (winBmp != null) return winBmp
+                if (winBmp != null) {
+                    return winBmp
+                }
+                Log.d(TAG, "takeScreenshotOfWindow failed (windowId=$targetWindowId err=$winErr)")
                 if (winErr != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                     windowShotUnsupported = true
                 }
             }
         }
         val pill = overlay
+        val dm = resources.displayMetrics
+        val shouldHide = pill != null && pill.needsHideForCapture(dm.widthPixels, dm.heightPixels)
         return try {
-            if (pill != null && !pill.hideForCapture(true)) return null
-            val (bmp, _) = captureOnce(timeoutMs) { cb ->
+            if (shouldHide && !pill.hideForCapture(true)) return null
+            val (bmp, dispErr) = captureOnce(timeoutMs) { cb ->
                 takeScreenshot(Display.DEFAULT_DISPLAY, callbackExecutor, cb)
             }
+            if (bmp == null) Log.d(TAG, "takeScreenshot(DEFAULT_DISPLAY) failed (err=$dispErr)")
             bmp
         } finally {
-            pill?.hideForCapture(false)
+            if (shouldHide) pill.hideForCapture(false)
         }
     }
 
@@ -200,6 +218,7 @@ class GameA11yService : AccessibilityService() {
     }
 
     companion object {
+        private const val TAG = "SpA11y"
         private const val MIN_SHOT_INTERVAL_MS = 1_050L
 
         val TARGET_PACKAGES: Set<String> = setOf(

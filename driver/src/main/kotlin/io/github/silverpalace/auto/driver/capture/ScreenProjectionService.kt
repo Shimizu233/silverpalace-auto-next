@@ -18,7 +18,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Process
+import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
 import io.github.silverpalace.auto.vision.RgbImage
 import java.io.File
@@ -31,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
 class ScreenProjectionService : Service() {
     private val readerThread = HandlerThread("sp-projection-reader").apply { start() }
     private val readerHandler = Handler(readerThread.looper)
+    private val readerLock = Any()
 
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -120,31 +124,51 @@ class ScreenProjectionService : Service() {
 
     /** Reuses the existing [VirtualDisplay] on rotation so Android 14+ does not re-prompt. */
     fun resizeIfNeeded() {
-        val vd = virtualDisplay ?: return
-        val (w, h, dpi) = currentMetrics()
-        val old = imageReader
-        if (old != null && old.width == w && old.height == h) return
-        vd.setSurface(null)
-        old?.close()
-        val next = createReader(w, h)
-        imageReader = next
-        vd.resize(w, h, dpi)
-        vd.setSurface(next.surface)
+        synchronized(readerLock) {
+            val vd = virtualDisplay ?: return
+            val (w, h, dpi) = currentMetrics()
+            val old = imageReader
+            if (old != null && old.width == w && old.height == h) return
+            Log.d(TAG, "Resizing virtual display to ${w}x$h ($dpi dpi)")
+            latestFrame.set(null)
+            runCatching { old?.setOnImageAvailableListener(null, null) }
+            runCatching { vd.setSurface(null) }
+            imageReader = null
+            runCatching { old?.close() }
+            val next = createReader(w, h)
+            imageReader = next
+            vd.resize(w, h, dpi)
+            vd.setSurface(next.surface)
+        }
     }
 
     fun captureLatest(): RgbImage? {
         resizeIfNeeded()
-        return latestFrame.get()
+        latestFrame.get()?.let { return it }
+        // After a resize/rotation, allow up to 400 ms for the compositor to emit the first frame.
+        val deadline = SystemClock.uptimeMillis() + FIRST_FRAME_WAIT_MS
+        while (SystemClock.uptimeMillis() < deadline && instance === this) {
+            SystemClock.sleep(40L)
+            latestFrame.get()?.let { return it }
+        }
+        return null
     }
 
     private fun createReader(w: Int, h: Int): ImageReader =
         ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3).apply {
             setOnImageAvailableListener({ r ->
-                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                try {
-                    latestFrame.set(img.toRgbImage())
-                } finally {
-                    img.close()
+                synchronized(readerLock) {
+                    if (r !== imageReader) return@synchronized
+                    runCatching {
+                        val img = r.acquireLatestImage() ?: return@runCatching
+                        try {
+                            latestFrame.set(img.toRgbImage())
+                        } finally {
+                            img.close()
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed reading projection frame", err)
+                    }
                 }
             }, readerHandler)
         }
@@ -165,7 +189,8 @@ class ScreenProjectionService : Service() {
 
     private fun updateStatusFile(running: Boolean) {
         runCatching {
-            File(filesDir, STATUS_FILE).writeText(if (running) "running" else "idle", Charsets.UTF_8)
+            val content = if (running) "running:${Process.myPid()}" else "idle"
+            File(filesDir, STATUS_FILE).writeText(content, Charsets.UTF_8)
         }
     }
 
@@ -173,10 +198,15 @@ class ScreenProjectionService : Service() {
         if (instance === this) instance = null
         updateStatusFile(false)
         latestFrame.set(null)
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { imageReader?.close() }
-        imageReader = null
+        synchronized(readerLock) {
+            val old = imageReader
+            imageReader = null
+            runCatching { old?.setOnImageAvailableListener(null, null) }
+            runCatching { virtualDisplay?.setSurface(null) }
+            runCatching { virtualDisplay?.release() }
+            virtualDisplay = null
+            runCatching { old?.close() }
+        }
         val mp = projection
         projection = null
         runCatching { mp?.stop() }
@@ -193,9 +223,11 @@ class ScreenProjectionService : Service() {
         const val ACTION_STOP = "io.github.silverpalace.auto.action.STOP_PROJECTION"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
+        private const val TAG = "SpProjection"
         private const val CHANNEL_ID = "sp_projection"
         private const val NOTIFICATION_ID = 2002
         private const val STATUS_FILE = "projection.status"
+        private const val FIRST_FRAME_WAIT_MS = 400L
 
         @Volatile
         var instance: ScreenProjectionService? = null
@@ -203,9 +235,20 @@ class ScreenProjectionService : Service() {
 
         fun isActive(): Boolean = instance != null
 
-        fun isRunning(context: Context): Boolean =
-            isActive() || runCatching {
-                File(context.filesDir, STATUS_FILE).readText(Charsets.UTF_8).trim() == "running"
-            }.getOrDefault(false)
+        fun isRunning(context: Context): Boolean {
+            if (isActive()) return true
+            val raw = runCatching {
+                File(context.filesDir, STATUS_FILE).readText(Charsets.UTF_8).trim()
+            }.getOrNull() ?: return false
+            if (!raw.startsWith("running:")) return false
+            val pid = raw.removePrefix("running:").toIntOrNull() ?: return false
+            return File("/proc/$pid").isDirectory
+        }
+
+        fun clearStaleStatusIfInactive(context: Context) {
+            if (!isActive() && !isRunning(context)) {
+                runCatching { File(context.filesDir, STATUS_FILE).writeText("idle", Charsets.UTF_8) }
+            }
+        }
     }
 }

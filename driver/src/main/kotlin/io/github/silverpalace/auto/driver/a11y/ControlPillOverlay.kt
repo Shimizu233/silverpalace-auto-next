@@ -19,13 +19,16 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.github.silverpalace.auto.core.model.Rect
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Minimal static floating status pill + emergency stop button with zero GPU animation overhead.
- * Prefers `TYPE_ACCESSIBILITY_OVERLAY` (exempt from Android 12+ untrusted touch blocking) and
- * falls back to `TYPE_APPLICATION_OVERLAY` with `alpha = 0f` when hidden/untouchable.
+ * Minimal static floating status pill + emergency stop button.
+ *
+ * Defaults to the bottom-left UID corner so full-display screenshots stay flicker-free without
+ * hiding the pill; callers filter [currentBounds] from OCR output and only hide temporarily if
+ * the user drags the pill out of the safe dock zones.
  */
 class ControlPillOverlay(
     private val context: Context,
@@ -33,15 +36,33 @@ class ControlPillOverlay(
     private val onStopRequested: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private val visibility = CaptureVisibility()
     private val windowContext: Context = resolveWindowContext(context, useAccessibilityOverlay)
     private val wm = windowContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     private var rootView: LinearLayout? = null
     private var statusView: TextView? = null
     private var params: WindowManager.LayoutParams? = null
+    private var hideDepth = 0
     private var passThrough = false
     private var shown = false
+
+    @Volatile
+    private var cachedBounds: Rect? = null
+
+    fun currentBounds(): Rect? = if (shown) cachedBounds else null
+
+    fun needsHideForCapture(screenWidth: Int, screenHeight: Int): Boolean {
+        if (!shown) return false
+        val b = cachedBounds ?: return false
+        if (screenWidth <= 0 || screenHeight <= 0) return false
+        val inBottomLeftSafeZone =
+            b.right <= (screenWidth * 0.22f).toInt() && b.top >= (screenHeight * 0.84f).toInt()
+        val inTopCenterSafeZone =
+            b.bottom <= (screenHeight * 0.12f).toInt() &&
+                b.left >= (screenWidth * 0.32f).toInt() &&
+                b.right <= (screenWidth * 0.70f).toInt()
+        return !(inBottomLeftSafeZone || inTopCenterSafeZone)
+    }
 
     fun show(initialStatus: String = "红藤待命") {
         main.post {
@@ -65,12 +86,15 @@ class ControlPillOverlay(
                     WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                 PixelFormat.TRANSLUCENT,
             ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = dp(24)
-                y = dp(120)
+                gravity = Gravity.BOTTOM or Gravity.START
+                x = dp(8)
+                y = dp(6)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     setCanPlayMoveAnimation(false)
                 }
+            }
+            container.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                updateCachedBounds(v)
             }
             attachDrag(container, lp)
             runCatching {
@@ -78,12 +102,16 @@ class ControlPillOverlay(
                 rootView = container
                 params = lp
                 shown = true
+                container.post { updateCachedBounds(container) }
             }
         }
     }
 
     fun updateStatus(text: String) {
-        main.post { statusView?.text = text }
+        main.post {
+            statusView?.text = text
+            rootView?.let(::updateCachedBounds)
+        }
     }
 
     fun dismiss() {
@@ -93,6 +121,8 @@ class ControlPillOverlay(
             rootView = null
             statusView = null
             params = null
+            hideDepth = 0
+            cachedBounds = null
             shown = false
         }
     }
@@ -115,15 +145,17 @@ class ControlPillOverlay(
         if (enabled) SystemClock.sleep(80L)
     }
 
-    /** Ref-counted self-hide before full-display screenshots (+120 ms SurfaceFlinger settle). */
+    /** Temporarily hides the pill only when [needsHideForCapture] indicates it overlaps game UI. */
     fun hideForCapture(hide: Boolean): Boolean {
         if (!shown) return true
         val latch = CountDownLatch(1)
         var updated = true
         main.post {
             try {
-                val changed = visibility.update(hide)
-                if (changed) applyVisibility()
+                val wasHidden = hideDepth > 0
+                if (hide) hideDepth++ else if (hideDepth > 0) hideDepth--
+                val isHidden = hideDepth > 0
+                if (wasHidden != isHidden) applyVisibility(isHidden)
             } catch (_: Exception) {
                 updated = false
             } finally {
@@ -135,6 +167,13 @@ class ControlPillOverlay(
         return ok
     }
 
+    private fun updateCachedBounds(view: View) {
+        if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) return
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        cachedBounds = Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
+    }
+
     private fun applyPassThrough(enabled: Boolean) {
         passThrough = enabled
         val view = rootView ?: return
@@ -144,15 +183,15 @@ class ControlPillOverlay(
             if (!useAccessibilityOverlay) lp.alpha = 0f
         } else {
             lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            if (!useAccessibilityOverlay && !visibility.hidden) lp.alpha = 1f
+            if (!useAccessibilityOverlay && hideDepth == 0) lp.alpha = 1f
         }
         runCatching { wm.updateViewLayout(view, lp) }
     }
 
-    private fun applyVisibility() {
+    private fun applyVisibility(hidden: Boolean) {
         val view = rootView ?: return
         val lp = params ?: return
-        if (visibility.hidden) {
+        if (hidden) {
             view.visibility = View.INVISIBLE
             if (!useAccessibilityOverlay) {
                 lp.alpha = 0f
@@ -172,32 +211,32 @@ class ControlPillOverlay(
     private fun buildView(initialStatus: String): LinearLayout {
         val bg = GradientDrawable().apply {
             setColor(0xD91A1D24.toInt())
-            cornerRadius = dp(18).toFloat()
+            cornerRadius = dp(16).toFloat()
             setStroke(dp(1), 0x66FFFFFF)
         }
         val row = LinearLayout(windowContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = bg
-            setPadding(dp(12), dp(6), dp(8), dp(6))
+            setPadding(dp(10), dp(4), dp(6), dp(4))
         }
         val status = TextView(windowContext).apply {
             text = initialStatus
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, 0, dp(10), 0)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, 0, dp(8), 0)
             maxLines = 1
         }
         val stopBg = GradientDrawable().apply {
             setColor(0xFFE53935.toInt())
-            cornerRadius = dp(12).toFloat()
+            cornerRadius = dp(10).toFloat()
         }
         val stopBtn = TextView(windowContext).apply {
             text = "停止"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             background = stopBg
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(8), dp(3), dp(8), dp(3))
             setOnClickListener { onStopRequested() }
         }
         statusView = status
@@ -211,7 +250,7 @@ class ControlPillOverlay(
         var startY = 0
         var touchX = 0f
         var touchY = 0f
-        view.setOnTouchListener { _, ev ->
+        view.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = lp.x
@@ -222,8 +261,10 @@ class ControlPillOverlay(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     lp.x = startX + (ev.rawX - touchX).toInt()
-                    lp.y = startY + (ev.rawY - touchY).toInt()
-                    runCatching { wm.updateViewLayout(view, lp) }
+                    // Inverted Y offset because gravity anchors the pill to Gravity.BOTTOM.
+                    lp.y = (startY - (ev.rawY - touchY).toInt()).coerceAtLeast(0)
+                    runCatching { wm.updateViewLayout(v, lp) }
+                    v.post { updateCachedBounds(v) }
                     true
                 }
                 else -> false

@@ -68,7 +68,7 @@
         </service>
 
         <receiver
-            android:name="io.github.silverpalace.auto.driver.a11y.A11yKeeper$Receiver"
+            android:name="io.github.silverpalace.auto.driver.a11y.AccessibilityAutoHealer$PackageUpgradeReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

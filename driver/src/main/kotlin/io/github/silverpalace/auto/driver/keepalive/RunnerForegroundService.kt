@@ -12,13 +12,16 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import io.github.silverpalace.auto.core.flow.CampaignEngine
 import io.github.silverpalace.auto.core.flow.ClockAndSleep
 import io.github.silverpalace.auto.core.flow.HandReaderPort
 import io.github.silverpalace.auto.core.flow.HumanizedClock
 import io.github.silverpalace.auto.core.flow.HumanizedInputPort
 import io.github.silverpalace.auto.core.flow.InputPort
+import io.github.silverpalace.auto.core.flow.NormalizingScreenOcrPort
 import io.github.silverpalace.auto.core.flow.PilotEngine
 import io.github.silverpalace.auto.core.flow.RunConfig
 import io.github.silverpalace.auto.core.flow.RunLogger
@@ -33,7 +36,7 @@ import io.github.silverpalace.auto.core.model.OcrLine
 import io.github.silverpalace.auto.core.model.Point
 import io.github.silverpalace.auto.core.model.RecognizedCard
 import io.github.silverpalace.auto.core.model.Rect
-import io.github.silverpalace.auto.driver.a11y.A11yKeeper
+import io.github.silverpalace.auto.driver.a11y.AccessibilityAutoHealer
 import io.github.silverpalace.auto.driver.a11y.GameA11yService
 import io.github.silverpalace.auto.driver.capture.ScreenProjectionService
 import io.github.silverpalace.auto.driver.capture.toRgbImage
@@ -63,7 +66,7 @@ class RunnerForegroundService : Service() {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "sp-runner-loop") }
     private val stopFlag = AtomicBoolean(false)
     private val runningFlag = AtomicBoolean(false)
-    private val thermalPolicy = ThermalPolicy()
+    private val thermalGuard = ThermalThrottleGuard()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private var wakeLock: DemandWakeLock? = null
@@ -75,7 +78,11 @@ class RunnerForegroundService : Service() {
         super.onCreate()
         wakeLock = DemandWakeLock(this)
         shizukuBridge = ShizukuBridge(this)
-        runCatching { ShizukuProvider.requestBinderForNonProviderProcess(this) }
+        ScreenProjectionService.clearStaleStatusIfInactive(this)
+        // Register Shizuku's non-provider binder receiver once on applicationContext so Service teardown never leaks it.
+        if (shizukuRequested.compareAndSet(false, true)) {
+            runCatching { ShizukuProvider.requestBinderForNonProviderProcess(applicationContext) }
+        }
         GameA11yService.onStopCallback = { requestStop("悬浮球停止") }
         registerThermalListener()
     }
@@ -159,9 +166,9 @@ class RunnerForegroundService : Service() {
                     return@execute
                 }
                 if (!ScreenProjectionService.isActive() && !GameA11yService.isConnected()) {
-                    if (A11yKeeper.granted(this)) {
-                        A11yKeeper.setEnabled(this, true)
-                        A11yKeeper.check(this)
+                    if (AccessibilityAutoHealer.hasWriteSecureSettings(this)) {
+                        AccessibilityAutoHealer.setAutoHealEnabled(this, true)
+                        AccessibilityAutoHealer.restoreIfNeeded(this)
                         val waitStart = SystemClock.uptimeMillis()
                         while (!isStopped() &&
                             !ScreenProjectionService.isActive() &&
@@ -180,12 +187,17 @@ class RunnerForegroundService : Service() {
 
                 var latestFrame: RgbImage? = null
                 var latestFrameAtMs = 0L
-                val frameProvider: () -> RgbImage? = {
-                    captureCurrentFrame()?.also {
-                        latestFrame = it
+                var latestFrameSrc = "none"
+                val frameProviderWithSource: () -> Pair<RgbImage?, String> = {
+                    val (frame, src) = captureCurrentFrameWithSource()
+                    if (frame != null) {
+                        latestFrame = frame
                         latestFrameAtMs = SystemClock.uptimeMillis()
+                        latestFrameSrc = src
                     }
+                    frame to src
                 }
+                val frameProvider: () -> RgbImage? = { frameProviderWithSource().first }
                 val cachedFrameProvider: () -> RgbImage? = { latestFrame ?: frameProvider() }
                 var probe: RgbImage? = null
                 var profiles = selectProfiles(null)
@@ -224,13 +236,24 @@ class RunnerForegroundService : Service() {
                     return@execute
                 }
                 val recognizer = HandCardRecognizer(handGeometry, MobileRankTemplates.load2688x1216())
-                val ocrPort = object : ScreenOcrPort by engine {
+                val rawOcrPort = object : ScreenOcrPort by engine {
                     override fun readFullScreen(): List<OcrLine> {
-                        frameProvider() ?: return emptyList()
-                        return engine.readFullScreen().filterNot {
-                            "UID" in it.text.uppercase(Locale.ROOT) ||
-                                (it.cx < layout.uidCornerMaxX && it.cy > layout.uidCornerMinY)
+                        val t0 = SystemClock.uptimeMillis()
+                        val (frame, src) = frameProviderWithSource()
+                        if (frame == null) return emptyList()
+                        val t1 = SystemClock.uptimeMillis()
+                        val pillBounds = GameA11yService.instance?.overlay?.currentBounds()
+                        val lines = engine.readFullScreen().filterNot { line ->
+                            val overlapsPill = pillBounds != null &&
+                                line.cx in pillBounds.left..pillBounds.right &&
+                                line.cy in pillBounds.top..pillBounds.bottom
+                            overlapsPill ||
+                                "UID" in line.text.uppercase(Locale.ROOT) ||
+                                (line.cx < layout.uidCornerMaxX && line.cy > layout.uidCornerMinY)
                         }
+                        val t2 = SystemClock.uptimeMillis()
+                        appendLog("[perf] full cap=${t1 - t0}ms ocr=${t2 - t1}ms src=$src lines=${lines.size}")
+                        return lines
                     }
 
                     override fun readNumber(region: Rect, freshFrame: Boolean): Int? {
@@ -261,6 +284,7 @@ class RunnerForegroundService : Service() {
                         )
                     }
                 }
+                val ocrPort: ScreenOcrPort = NormalizingScreenOcrPort(rawOcrPort)
                 val rawInput = object : InputPort {
                     override fun tap(x: Int, y: Int, holdMs: Long) {
                         val shizuku = shizukuBridge
@@ -286,7 +310,15 @@ class RunnerForegroundService : Service() {
                             waitStable = waitStable,
                             initialCards = initial,
                             sleep = SystemClock::sleep,
-                            captureAndRead = { frameProvider()?.let(recognizer::readHand).orEmpty() },
+                            captureAndRead = {
+                                val t0 = SystemClock.uptimeMillis()
+                                val (frame, src) = frameProviderWithSource()
+                                val t1 = SystemClock.uptimeMillis()
+                                val cards = frame?.let(recognizer::readHand).orEmpty()
+                                val t2 = SystemClock.uptimeMillis()
+                                appendLog("[perf] hand cap=${t1 - t0}ms rec=${t2 - t1}ms src=$src n=${cards.size}")
+                                cards
+                            },
                         )
                     }
 
@@ -294,9 +326,15 @@ class RunnerForegroundService : Service() {
                         scanSelection(before).second
 
                     override fun scanSelection(before: List<RecognizedCard>): Pair<List<RecognizedCard>, Set<Int>?> {
-                        val frame = frameProvider() ?: return emptyList<RecognizedCard>() to null
+                        val t0 = SystemClock.uptimeMillis()
+                        val (frame, src) = frameProviderWithSource()
+                        if (frame == null) return emptyList<RecognizedCard>() to null
+                        val t1 = SystemClock.uptimeMillis()
                         val current = recognizer.readHand(frame)
-                        return current to recognizer.checkedSelection(frame, current, before)
+                        val sel = recognizer.checkedSelection(frame, current, before)
+                        val t2 = SystemClock.uptimeMillis()
+                        appendLog("[perf] scan cap=${t1 - t0}ms rec=${t2 - t1}ms src=$src sel=$sel")
+                        return current to sel
                     }
                 }
                 val logger = object : RunLogger {
@@ -308,7 +346,7 @@ class RunnerForegroundService : Service() {
                 val baseClock = object : ClockAndSleep {
                     override fun nowMs(): Long = SystemClock.uptimeMillis()
                     override fun sleepMs(ms: Long) {
-                        val extra = if (thermalPolicy.lightweight) 350L else 0L
+                        val extra = thermalGuard.extraSleepMs(nowMs())
                         SystemClock.sleep(ms + extra)
                     }
                 }
@@ -338,11 +376,11 @@ class RunnerForegroundService : Service() {
         }
     }
 
-    private fun captureCurrentFrame(): RgbImage? {
-        ScreenProjectionService.instance?.captureLatest()?.let { return it }
-        val bmp = GameA11yService.instance?.takeGameScreenshot() ?: return null
+    private fun captureCurrentFrameWithSource(): Pair<RgbImage?, String> {
+        ScreenProjectionService.instance?.captureLatest()?.let { return it to "proj" }
+        val bmp = GameA11yService.instance?.takeGameScreenshot() ?: return null to "none"
         return try {
-            bmp.toRgbImage()
+            bmp.toRgbImage() to "a11y"
         } finally {
             bmp.recycle()
         }
@@ -362,8 +400,8 @@ class RunnerForegroundService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val listener = PowerManager.OnThermalStatusChangedListener { status ->
-            if (thermalPolicy.update(status, SystemClock.uptimeMillis())) {
-                appendLog(if (thermalPolicy.lightweight) "温控降频已启用" else "温控恢复正常")
+            if (thermalGuard.onThermalStatus(status, SystemClock.uptimeMillis())) {
+                appendLog(if (thermalGuard.throttled) "温控降频已启用" else "温控恢复正常")
             }
         }
         thermalListener = listener
@@ -394,19 +432,21 @@ class RunnerForegroundService : Service() {
 
     private fun appendLog(line: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date())
+        Log.i(LOG_TAG, line)
         val file = File(filesDir, LOG_FILE)
         runCatching {
             file.appendText("$ts $line\n", Charsets.UTF_8)
             val lines = file.readLines(Charsets.UTF_8)
-            if (lines.size > 200) {
-                file.writeText(lines.takeLast(120).joinToString("\n") + "\n", Charsets.UTF_8)
+            if (lines.size > 240) {
+                file.writeText(lines.takeLast(160).joinToString("\n") + "\n", Charsets.UTF_8)
             }
         }
     }
 
     private fun updateRunningState(running: Boolean) {
         runCatching {
-            File(filesDir, STATUS_FILE).writeText(if (running) "running" else "idle", Charsets.UTF_8)
+            val content = if (running) "running:${Process.myPid()}" else "idle"
+            File(filesDir, STATUS_FILE).writeText(content, Charsets.UTF_8)
         }
         getSharedPreferences(PREFS_STATUS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_RUNNING, running)
@@ -449,15 +489,21 @@ class RunnerForegroundService : Service() {
         const val PREFS_STATUS = "sp_runner_status"
         const val KEY_RUNNING = "running"
         const val LOG_FILE = "runner.log"
+        private const val LOG_TAG = "SpRunner"
         private const val STATUS_FILE = "runner.status"
         private const val STOP_FLAG_FILE = "runner.stop"
         private const val CHANNEL_ID = "sp_runner"
         private const val NOTIFICATION_ID = 2001
+        private val shizukuRequested = AtomicBoolean(false)
 
-        fun isRunning(context: Context): Boolean =
-            runCatching {
-                File(context.filesDir, STATUS_FILE).readText(Charsets.UTF_8).trim() == "running"
-            }.getOrDefault(false)
+        fun isRunning(context: Context): Boolean {
+            val raw = runCatching {
+                File(context.filesDir, STATUS_FILE).readText(Charsets.UTF_8).trim()
+            }.getOrNull() ?: return false
+            if (!raw.startsWith("running:")) return false
+            val pid = raw.removePrefix("running:").toIntOrNull() ?: return false
+            return File("/proc/$pid").isDirectory
+        }
 
         fun writeStopFlag(context: Context) {
             runCatching { File(context.filesDir, STOP_FLAG_FILE).writeText("1", Charsets.UTF_8) }

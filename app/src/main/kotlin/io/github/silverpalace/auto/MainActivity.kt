@@ -2,6 +2,8 @@ package io.github.silverpalace.auto
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -43,12 +45,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import io.github.silverpalace.auto.driver.a11y.A11yKeeper
+import io.github.silverpalace.auto.driver.a11y.AccessibilityAutoHealer
 import io.github.silverpalace.auto.driver.a11y.GameA11yService
 import io.github.silverpalace.auto.driver.capture.ScreenProjectionService
-import io.github.silverpalace.auto.driver.keepalive.RestrictedSettings
+import io.github.silverpalace.auto.driver.keepalive.DeviceSettingsNavigator
 import io.github.silverpalace.auto.driver.keepalive.RunnerForegroundService
-import io.github.silverpalace.auto.driver.keepalive.VendorSettings
 import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
 import io.github.silverpalace.auto.driver.privileged.ShizukuBridge
 import io.github.silverpalace.auto.driver.privileged.ShizukuState
@@ -132,7 +133,7 @@ class MainActivity : ComponentActivity() {
 private data class EnvSnapshot(
     val gameInstalled: Boolean,
     val a11yConnected: Boolean,
-    val restrictedState: String?,
+    val sideloadRestriction: DeviceSettingsNavigator.SideloadRestriction,
     val writeSecureGranted: Boolean,
     val batteryIgnored: Boolean,
     val shizuku: ShizukuState,
@@ -140,7 +141,7 @@ private data class EnvSnapshot(
     val projectionActive: Boolean,
     val running: Boolean,
     val logs: String,
-    val vendor: String?,
+    val fullLogs: String,
 )
 
 private fun readSnapshot(context: Context, shizukuBridge: ShizukuBridge): EnvSnapshot {
@@ -150,23 +151,25 @@ private fun readSnapshot(context: Context, shizukuBridge: ShizukuBridge): EnvSna
     val ocrModelStatus = PpOcrV6ModelStore.status(context)
     val running = RunnerForegroundService.isRunning(context)
     val logFile = File(context.filesDir, RunnerForegroundService.LOG_FILE)
-    val logs = if (logFile.isFile) {
-        runCatching { logFile.readLines(Charsets.UTF_8).takeLast(40).joinToString("\n") }.getOrDefault("")
+    val allLines = if (logFile.isFile) {
+        runCatching { logFile.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
     } else {
-        "暂无运行日志"
+        emptyList()
     }
+    val logs = if (allLines.isEmpty()) "暂无运行日志" else allLines.takeLast(40).joinToString("\n")
+    val fullLogs = allLines.joinToString("\n")
     return EnvSnapshot(
         gameInstalled = gameInstalled,
         a11yConnected = GameA11yService.isEnabledInSystem(context),
-        restrictedState = RestrictedSettings.read(context),
-        writeSecureGranted = A11yKeeper.granted(context),
-        batteryIgnored = VendorSettings.isIgnoringBatteryOptimizations(context),
+        sideloadRestriction = DeviceSettingsNavigator.detectSideloadRestriction(context),
+        writeSecureGranted = AccessibilityAutoHealer.hasWriteSecureSettings(context),
+        batteryIgnored = DeviceSettingsNavigator.isBatteryUnrestricted(context),
         shizuku = shizukuBridge.state(),
         ocrModelStatus = ocrModelStatus,
         projectionActive = ScreenProjectionService.isRunning(context),
         running = running,
         logs = logs,
-        vendor = VendorSettings.vendorOf(Build.MANUFACTURER, Build.BRAND),
+        fullLogs = fullLogs,
     )
 }
 
@@ -210,7 +213,7 @@ private fun DashboardScreen(
                 Text("环境与权限状态", style = MaterialTheme.typography.titleMedium)
                 StatusRow("目标游戏", if (snap.gameInstalled) "已安装" else "未检测到")
                 StatusRow("无障碍服务", if (snap.a11yConnected) "已连接" else "未开启")
-                StatusRow("受限设置", formatRestricted(snap.restrictedState, snap.vendor))
+                StatusRow("受限设置", formatRestriction(snap.sideloadRestriction, snap.a11yConnected))
                 StatusRow("Shizuku", formatShizuku(snap.shizuku))
                 StatusRow("自愈权限", if (snap.writeSecureGranted) "WRITE_SECURE_SETTINGS 已授" else "未授权")
                 StatusRow("电池白名单", if (snap.batteryIgnored) "已豁免" else "未豁免")
@@ -227,15 +230,13 @@ private fun DashboardScreen(
 
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        RestrictedSettings.openAccessibilitySettings(activity, GameA11yService::class.java.name)
-                    }) {
+                    OutlinedButton(onClick = { DeviceSettingsNavigator.openAccessibilitySettings(activity) }) {
                         Text("无障碍")
                     }
-                    OutlinedButton(onClick = { RestrictedSettings.openAppDetails(activity) }) {
+                    OutlinedButton(onClick = { DeviceSettingsNavigator.openAppDetails(activity) }) {
                         Text("应用详情")
                     }
-                    OutlinedButton(onClick = { VendorSettings.requestIgnoreBatteryOptimizations(activity) }) {
+                    OutlinedButton(onClick = { DeviceSettingsNavigator.openBatteryUnrestrictedPrompt(activity) }) {
                         Text("电池豁免")
                     }
                 }
@@ -247,8 +248,8 @@ private fun DashboardScreen(
                             Thread({
                                 val ok = shizukuBridge.grantSecureSettings()
                                 if (ok) {
-                                    A11yKeeper.setEnabled(activity, true)
-                                    A11yKeeper.check(activity)
+                                    AccessibilityAutoHealer.setAutoHealEnabled(activity, true)
+                                    AccessibilityAutoHealer.restoreIfNeeded(activity)
                                 }
                                 activity.runOnUiThread {
                                     Toast.makeText(activity, if (ok) "授权成功" else "授权失败", Toast.LENGTH_SHORT).show()
@@ -277,34 +278,12 @@ private fun DashboardScreen(
                 if (snap.writeSecureGranted && !snap.a11yConnected) {
                     OutlinedButton(onClick = {
                         Thread({
-                            A11yKeeper.setEnabled(activity, true)
-                            A11yKeeper.check(activity)
+                            AccessibilityAutoHealer.setAutoHealEnabled(activity, true)
+                            AccessibilityAutoHealer.restoreIfNeeded(activity)
                             activity.runOnUiThread { onRefresh() }
                         }, "sp-heal-a11y").start()
                     }) {
                         Text("自愈无障碍")
-                    }
-                }
-            }
-        }
-
-        val oemSwitches = VendorSettings.availableSwitches(snap.vendor)
-        if (oemSwitches.isNotEmpty()) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("厂商保活设置 (${snap.vendor})", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (sw in oemSwitches) {
-                            OutlinedButton(onClick = { VendorSettings.openVendorPage(activity, sw) }) {
-                                Text(
-                                    when (sw) {
-                                        VendorSettings.Switch.BACKGROUND -> "后台省电"
-                                        VendorSettings.Switch.AUTOSTART -> "自启动"
-                                        VendorSettings.Switch.POPUP -> "后台弹窗"
-                                    },
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -326,12 +305,12 @@ private fun DashboardScreen(
                             if (!snap.a11yConnected && !snap.projectionActive) {
                                 if (snap.writeSecureGranted) {
                                     Thread({
-                                        A11yKeeper.setEnabled(activity, true)
-                                        A11yKeeper.check(activity)
+                                        AccessibilityAutoHealer.setAutoHealEnabled(activity, true)
+                                        AccessibilityAutoHealer.restoreIfNeeded(activity)
                                     }, "sp-heal-before-start").start()
                                 } else {
                                     Toast.makeText(activity, "请先开启「白银红藤助手」无障碍服务", Toast.LENGTH_SHORT).show()
-                                    RestrictedSettings.openAccessibilitySettings(activity, GameA11yService::class.java.name)
+                                    DeviceSettingsNavigator.openAccessibilitySettings(activity)
                                     return@Button
                                 }
                             }
@@ -376,7 +355,24 @@ private fun DashboardScreen(
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("运行日志", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("运行日志", style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(onClick = {
+                        if (snap.fullLogs.isBlank()) {
+                            Toast.makeText(activity, "暂无日志可复制", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("silverpalace_runner_log", snap.fullLogs))
+                            Toast.makeText(activity, "已复制运行日志", Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Text("复制日志")
+                    }
+                }
                 Text(
                     text = snap.logs,
                     fontFamily = FontFamily.Monospace,
@@ -408,15 +404,13 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
     }
 }
 
-private fun formatRestricted(state: String?, vendor: String?): String = when (state) {
-    RestrictedSettings.CLEAR -> "已放行"
-    RestrictedSettings.GUARDED -> "受限（先点无障碍灰开关一次）"
-    RestrictedSettings.ACKNOWLEDGED -> if (vendor == VendorSettings.XIAOMI) {
-        "待解锁（应用详情底部高级区允许）"
-    } else {
-        "待解锁（应用详情右上角 ⋮ 允许）"
-    }
-    else -> "未知（按受限引导）"
+private fun formatRestriction(
+    restriction: DeviceSettingsNavigator.SideloadRestriction,
+    a11yConnected: Boolean,
+): String = when {
+    a11yConnected -> "已放行"
+    restriction == DeviceSettingsNavigator.SideloadRestriction.MAYBE_RESTRICTED -> "侧载安装（若受限，点应用详情右上角 ⋮ 允许）"
+    else -> "正常"
 }
 
 private fun formatShizuku(state: ShizukuState): String = when {

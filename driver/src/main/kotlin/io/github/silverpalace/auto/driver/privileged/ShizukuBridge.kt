@@ -6,7 +6,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.Parcel
-import io.github.silverpalace.auto.driver.a11y.A11yKeeper
+import io.github.silverpalace.auto.driver.a11y.AccessibilityAutoHealer
 import rikka.shizuku.Shizuku
 import rikka.sui.Sui
 import java.util.concurrent.CountDownLatch
@@ -142,7 +142,7 @@ class ShizukuBridge(private val context: Context) {
             data.recycle()
             reply.recycle()
         }
-        return A11yKeeper.granted(context)
+        return AccessibilityAutoHealer.hasWriteSecureSettings(context)
     }
 
     companion object {
