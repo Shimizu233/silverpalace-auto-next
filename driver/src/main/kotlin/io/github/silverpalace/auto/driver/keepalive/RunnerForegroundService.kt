@@ -25,7 +25,6 @@ import io.github.silverpalace.auto.core.flow.RunLogger
 import io.github.silverpalace.auto.core.flow.ScreenOcrPort
 import io.github.silverpalace.auto.core.flow.StateStorePort
 import io.github.silverpalace.auto.core.flow.StopSignal
-import io.github.silverpalace.auto.core.model.Card
 import io.github.silverpalace.auto.core.model.CharacterRules
 import io.github.silverpalace.auto.core.model.GameState
 import io.github.silverpalace.auto.core.model.LayoutNotCalibratedException
@@ -42,6 +41,7 @@ import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
 import io.github.silverpalace.auto.driver.privileged.ShizukuBridge
 import io.github.silverpalace.auto.vision.HandCardRecognizer
 import io.github.silverpalace.auto.vision.HandGeometryProfile
+import io.github.silverpalace.auto.vision.HandStabilityPoller
 import io.github.silverpalace.auto.vision.MobileRankTemplates
 import io.github.silverpalace.auto.vision.RgbImage
 import kotlinx.serialization.encodeToString
@@ -211,28 +211,19 @@ class RunnerForegroundService : Service() {
                 }
                 val handPort = object : HandReaderPort {
                     override fun readHand(waitStable: Boolean): List<RecognizedCard> {
-                        var prevSig: List<Pair<Int, Card>>? = null
-                        var last: List<RecognizedCard> = emptyList()
-                        val cached = latestFrame
-                        if (waitStable && cached != null && SystemClock.uptimeMillis() - latestFrameAtMs < 1_500L) {
-                            val cards = recognizer.readHand(cached)
-                            last = cards
-                            if (cards.isNotEmpty()) {
-                                prevSig = cards.map { it.x to it.card }
-                                SystemClock.sleep(350L)
-                            }
+                        val initial = if (waitStable) {
+                            latestFrame
+                                ?.takeIf { SystemClock.uptimeMillis() - latestFrameAtMs < 1_500L }
+                                ?.let(recognizer::readHand)
+                        } else {
+                            null
                         }
-                        val tries = if (waitStable) 8 else 1
-                        repeat(tries) {
-                            val frame = frameProvider() ?: return last
-                            val cards = recognizer.readHand(frame)
-                            last = cards
-                            val sig = cards.map { it.x to it.card }
-                            if (!waitStable || (sig == prevSig && cards.isNotEmpty())) return cards
-                            prevSig = sig
-                            SystemClock.sleep(350L)
-                        }
-                        return last
+                        return HandStabilityPoller.poll(
+                            waitStable = waitStable,
+                            initialCards = initial,
+                            sleep = SystemClock::sleep,
+                            captureAndRead = { frameProvider()?.let(recognizer::readHand).orEmpty() },
+                        )
                     }
 
                     override fun verifySelection(desired: List<Int>, before: List<RecognizedCard>): Set<Int>? =

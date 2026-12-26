@@ -278,4 +278,57 @@ class HandCardRecognizerTest {
             assertEquals(expectedSel, recognizer.checkedSelection(raisedImg, after, before), "checkedSelection mismatch on $raisedName")
         }
     }
+
+    @Test
+    fun handStabilityPollerExitsEarlyOnConsecutiveEmptyFrames() {
+        var callsFromEmptySeed = 0
+        val seededResult = HandStabilityPoller.poll(
+            waitStable = true,
+            initialCards = emptyList(),
+            maxAttempts = 8,
+            sleep = {},
+            captureAndRead = {
+                callsFromEmptySeed++
+                emptyList()
+            },
+        )
+        assertTrue(seededResult.isEmpty())
+        assertEquals(1, callsFromEmptySeed)
+
+        var callsWithoutSeed = 0
+        val unseededResult = HandStabilityPoller.poll(
+            waitStable = true,
+            initialCards = null,
+            maxAttempts = 8,
+            sleep = {},
+            captureAndRead = {
+                callsWithoutSeed++
+                emptyList()
+            },
+        )
+        assertTrue(unseededResult.isEmpty())
+        assertEquals(2, callsWithoutSeed)
+    }
+
+    @Test
+    fun handStabilityPollerWaitsThroughPartialDealUntilStable() {
+        val partial = listOf(
+            RecognizedCard(Card.parse("9M"), 0.99, 0.99, 500, 900, false),
+        )
+        val full = listOf(
+            RecognizedCard(Card.parse("9M"), 0.99, 0.99, 500, 900, false),
+            RecognizedCard(Card.parse("7F"), 0.99, 0.99, 650, 900, false),
+        )
+        val frames = listOf(emptyList(), partial, full, full)
+        var idx = 0
+        val result = HandStabilityPoller.poll(
+            waitStable = true,
+            initialCards = null,
+            maxAttempts = 8,
+            sleep = {},
+            captureAndRead = { frames[idx++] },
+        )
+        assertEquals(full, result)
+        assertEquals(4, idx)
+    }
 }
