@@ -1,6 +1,6 @@
 # 白银红藤助手 (silverpalace-auto-next)
 
-纯 Kotlin 实现的《白银之城》「红藤秘弈」安卓独立自动化应用（暂不包含咖啡工坊）
+纯 Kotlin 实现的《白银之城》「红藤秘弈」安卓独立自动化应用
 
 ## 主要特性
 
@@ -17,6 +17,8 @@
 - 其他分辨率（例如平板或 16:9 / 20:9 手机）适配将在后续版本补充
 
 ## 编译与安装
+
+可直接从 [GitHub Releases](https://github.com/Shimizu233/silverpalace-auto-next/releases) 下载预编译的 `arm64-v8a` APK，或按以下步骤从源码构建
 
 需要 JDK 21 与 Android SDK（`compileSdk 36`，`targetSdk 35`，`minSdk 26`，仅打包 `arm64-v8a`）
 

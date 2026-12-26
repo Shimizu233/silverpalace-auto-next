@@ -535,5 +535,31 @@ class FlowStateMachineTest {
         assertTrue(logger.lines.any { "开新局 难度I" in it })
     }
 
+    @Test
+    fun campaignDismissesTapToContinuePhrasingWithoutNormalizer() {
+        val mob = LayoutProfile.ANDROID_2688x1216
+        val store = FakeStore()
+        val input = RecordingInput()
+        val frames = ArrayDeque(
+            listOf(
+                listOf(
+                    OcrLine("竞秘成功", 1344, 240),
+                    OcrLine("点选空白处继续", 1344, 1080),
+                ),
+                listOf(
+                    OcrLine("挑战", 2285, 1065),
+                    OcrLine("已通关3/3", 2285, 1140),
+                ),
+            ),
+        )
+        val ocr = FakeOcr(frames)
+        val clock = FakeClock()
+        val logger = RecordingLogger()
+        val pilot = PilotEngine(mob, ocr, unusedHand, input, store, noStop, clock, logger)
+        val campaign = CampaignEngine(mob, ocr, pilot, input, store, noStop, clock, logger, RunConfig(oneCharacter = true))
+        campaign.run()
+        assertEquals(listOf(Point(1344, 600)), input.taps)
+    }
+
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 }

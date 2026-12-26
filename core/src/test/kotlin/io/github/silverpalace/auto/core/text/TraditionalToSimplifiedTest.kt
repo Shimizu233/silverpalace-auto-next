@@ -55,6 +55,12 @@ class TraditionalToSimplifiedTest {
             "三二互證" to "三二互证",
             "點擊空白處關閉" to "点击空白处关闭",
             "點擊空白處繼續" to "点击空白处继续",
+            "點選空白處繼續" to "点击空白处继续",
+            "點選空白處關閉" to "点击空白处关闭",
+            "點選畫面繼續" to "点击屏幕继续",
+            "競祕成功" to "竞秘成功",
+            "窺祕度+140" to "窥秘度+140",
+            "每有1名知情者，這名知情者便獲得+3可信度目前可信度+15" to "每有1名知情者，这名知情者获得+3可信度当前可信度+15",
             "無可領取的競秘獎勵" to "无可领取的竞秘奖励",
             "重新挑戰" to "重新挑战",
         )
@@ -90,6 +96,12 @@ class TraditionalToSimplifiedTest {
         val frames = ArrayDeque(
             listOf(
                 listOf(
+                    OcrLine("競祕成功", 1344, 260),
+                    OcrLine("燭照之台 14/14", 1344, 400),
+                    OcrLine("窺祕度 +140", 1344, 440),
+                    OcrLine("點選空白處繼續", 1344, 1080),
+                ),
+                listOf(
                     OcrLine("競秘成功", 1344, 240),
                     OcrLine("20/20", 1344, 702),
                     OcrLine("消耗：100", 1701, 1041),
@@ -99,7 +111,7 @@ class TraditionalToSimplifiedTest {
                 ),
                 listOf(
                     OcrLine("獲得道具", 1344, 300),
-                    OcrLine("點擊空白處關閉", 1344, 960),
+                    OcrLine("點選空白處關閉", 1344, 960),
                 ),
                 listOf(
                     OcrLine("競秘成功", 1344, 240),
@@ -172,8 +184,9 @@ class TraditionalToSimplifiedTest {
 
         assertEquals(
             listOf(
+                Point(1344, 600),  // 點選空白處繼續
                 Point(1701, 1118), // 領取獎勵
-                Point(1344, 600),  // 點擊空白處關閉
+                Point(1344, 600),  // 點選空白處關閉
                 Point(1344, 1118), // 退出
                 Point(2535, 608),  // right arrow
                 Point(2285, 1065), // 挑戰
@@ -184,5 +197,15 @@ class TraditionalToSimplifiedTest {
         assertTrue(store.rules?.moonFeather == true)
         assertTrue(store.state.moonFeather)
         assertTrue(logs.any { "识别到库拉蒂" in it })
+    }
+
+    @Test
+    fun heldNameMatchesTraditionalConspiratorDescription() {
+        val result = NameChecker().heldName(
+            "同謀",
+            "每有1名知情者，這名知情者便獲得+3可信度目前可信度+15",
+            listOf("同谋", "金月之冠"),
+        )
+        assertEquals("同谋", result.name, result.reason)
     }
 }

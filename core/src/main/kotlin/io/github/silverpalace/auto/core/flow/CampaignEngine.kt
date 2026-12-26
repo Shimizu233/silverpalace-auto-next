@@ -382,7 +382,7 @@ class CampaignEngine(
         private val REFILL_KEYWORDS = listOf("补充", "行程不足", "购买铁币", "铁币不足")
         private val STAMINA_REGEX = Regex("(?<!\\d)(\\d{1,3})[/／]300(?!\\d)")
         private val CLEARED_ALL_REGEX = Regex("已通[^0-9]{0,3}(\\d+)[/／](\\d+)")
-        private val DISMISS_OVERLAY_REGEX = Regex("点击(?:空白处|任意处|任意位置|屏幕)(?:继续|关闭)")
+        private val DISMISS_OVERLAY_REGEX = Regex("(?:点击|点选|轻触|轻点)(?:空白处|任意处|任意位置|屏幕|画面)(?:继续|关闭)")
         private val DIFFICULTY_REGEX = Regex("难度[IVX\\d]{1,4}")
         private val REWARD_COUNT_REGEX = Regex("^(\\d{1,2})[/／](\\d{1,2})$")
         private val REWARD_COST_REGEX = Regex("消耗\\D{0,4}(\\d{1,3})")
