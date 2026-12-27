@@ -110,6 +110,7 @@ data class RunConfig(
     val verifySelection: Boolean = true,
     val claimRewards: Boolean = true,
     val oneCharacter: Boolean = false,
+    val loopUntilStaminaEmpty: Boolean = false,
     val oneRun: Boolean = false,
     val kuratiFlush: Boolean = false,
 )

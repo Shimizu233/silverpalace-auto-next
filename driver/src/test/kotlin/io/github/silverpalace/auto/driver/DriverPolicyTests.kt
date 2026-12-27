@@ -177,6 +177,43 @@ class DriverPolicyTests {
     }
 
     @Test
+    fun ppOcrAlignedRecWidthAlignsToEightWithMinimumFortyEight() {
+        assertEquals(48, PpOcrV6Engine.alignedRecWidth(1))
+        assertEquals(48, PpOcrV6Engine.alignedRecWidth(48))
+        assertEquals(112, PpOcrV6Engine.alignedRecWidth(109))
+        assertEquals(184, PpOcrV6Engine.alignedRecWidth(179))
+        assertEquals(320, PpOcrV6Engine.alignedRecWidth(320))
+    }
+
+    @Test
+    fun buildRunConfigEnforcesStaminaLoopMutualExclusion() {
+        val loop = RunnerForegroundService.buildRunConfig(
+            enhanced = true,
+            verifySelection = true,
+            claimRewards = false,
+            oneCharacter = true,
+            loopUntilStaminaEmpty = true,
+            kuratiFlush = true,
+        )
+        assertTrue(loop.loopUntilStaminaEmpty)
+        assertTrue(loop.claimRewards)
+        assertFalse(loop.oneCharacter)
+        assertTrue(loop.kuratiFlush)
+
+        val singleChar = RunnerForegroundService.buildRunConfig(
+            enhanced = true,
+            verifySelection = false,
+            claimRewards = false,
+            oneCharacter = true,
+            loopUntilStaminaEmpty = false,
+            kuratiFlush = false,
+        )
+        assertFalse(singleChar.loopUntilStaminaEmpty)
+        assertFalse(singleChar.claimRewards)
+        assertTrue(singleChar.oneCharacter)
+    }
+
+    @Test
     fun selectProfilesAutoAdaptsLandscapeAndRejectsPortrait() {
         assertFalse(RunnerForegroundService.selectProfiles(null).second.calibrated)
         assertFalse(RunnerForegroundService.selectProfiles(RgbImage(1600, 2560, IntArray(1600 * 2560))).second.calibrated)

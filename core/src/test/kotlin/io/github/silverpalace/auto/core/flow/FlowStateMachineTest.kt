@@ -687,5 +687,252 @@ class FlowStateMachineTest {
         }
     }
 
+    @Test
+    fun characterSwitchStopsImmediatelyOnWrapAround() {
+        val tablet = LayoutProfile.forLandscape(2560, 1600)
+        fun charFrame(num: String, name: String, rule: String, progress: String, ping: String) = listOf(
+            OcrLine("红藤秘弈", 220, 80),
+            OcrLine("3/300", 2313, 82),
+            OcrLine(num, 260, 620),
+            OcrLine(name, 420, 620),
+            OcrLine(rule, 420, 740),
+            OcrLine(ping, 420, 1540),
+            OcrLine("挑战", 2095, 1418),
+            OcrLine(progress, 2095, 1490),
+        )
+        val c06 = charFrame("06", "库拉蒂", "开局时，牌组中有26张月亮牌和26张羽毛牌", "已完成3/3", "25ms")
+        val c01 = charFrame("01", "红蔷薇", "开局时，额外获得10则秘密线索", "已完成8/8", "33ms")
+        val c02 = charFrame("02", "露西亚", "开局时，初始筹码提升", "已完成3/3", "40ms")
+        val c06Wrapped = charFrame("06", "库拉蒂", "开局时，牌组中有26张月亮牌和26张羽毛牌", "已完成3/3", "51ms")
+        val frames = ArrayDeque(listOf(c06, c01, c02, c06Wrapped))
+        val input = RecordingInput()
+        val logger = RecordingLogger()
+        val ocr = FakeOcr(frames)
+        val pilot = PilotEngine(tablet, ocr, unusedHand, input, FakeStore(), noStop, FakeClock(), logger)
+        CampaignEngine(tablet, ocr, pilot, input, FakeStore(), noStop, FakeClock(), logger, RunConfig()).run()
+        assertEquals(List(3) { tablet.menuRightArrow!! }, input.taps)
+        assertTrue(logger.lines.any { "第 1 次" in it })
+        assertTrue(logger.lines.any { "第 2 次" in it })
+        assertTrue(logger.lines.any { "第 3 次" in it })
+        assertTrue(logger.lines.any { "已遍历完一圈" in it })
+    }
+
+    @Test
+    fun characterSwitchToleratesSingleMissedTapBeforeStopping() {
+        val tablet = LayoutProfile.forLandscape(2560, 1600)
+        val c06 = listOf(
+            OcrLine("06", 260, 620),
+            OcrLine("库拉蒂", 420, 620),
+            OcrLine("挑战", 2095, 1418),
+            OcrLine("已完成3/3", 2095, 1490),
+        )
+        val c01Open = listOf(
+            OcrLine("01", 260, 620),
+            OcrLine("红蔷薇", 420, 620),
+            OcrLine("挑战", 2095, 1418),
+            OcrLine("已完成0/3", 2095, 1490),
+        )
+        // Case A: single missed tap recovers and advances to next un-cleared character.
+        run {
+            val frames = ArrayDeque(listOf(c06, c06, c01Open, c01Open))
+            val input = RecordingInput()
+            val logger = RecordingLogger()
+            var stopFlag = false
+            val stop = object : StopSignal { override fun isStopRequested() = stopFlag }
+            val testInput = object : InputPort {
+                override fun tap(x: Int, y: Int, holdMs: Long) {
+                    input.tap(x, y, holdMs)
+                    if (x == tablet.menuChallengeButton!!.x && y == tablet.menuChallengeButton!!.y) stopFlag = true
+                }
+            }
+            val ocr = FakeOcr(frames)
+            val pilot = PilotEngine(tablet, ocr, unusedHand, testInput, FakeStore(), stop, FakeClock(), logger)
+            CampaignEngine(tablet, ocr, pilot, testInput, FakeStore(), stop, FakeClock(), logger, RunConfig()).run()
+            assertEquals(listOf(tablet.menuRightArrow, tablet.menuRightArrow, tablet.menuChallengeButton!!), input.taps)
+        }
+        // Case B: two consecutive unchanged signatures stop cleanly.
+        run {
+            val frames = ArrayDeque(listOf(c06, c06, c06))
+            val input = RecordingInput()
+            val logger = RecordingLogger()
+            val ocr = FakeOcr(frames)
+            val pilot = PilotEngine(tablet, ocr, unusedHand, input, FakeStore(), noStop, FakeClock(), logger)
+            CampaignEngine(tablet, ocr, pilot, input, FakeStore(), noStop, FakeClock(), logger, RunConfig()).run()
+            assertEquals(List(2) { tablet.menuRightArrow }, input.taps)
+            assertTrue(logger.lines.any { "切换角色未生效" in it })
+        }
+    }
+
+    @Test
+    fun loopUntilStaminaEmptyFarmsClearedCharacterAndStopsWhenExhausted() {
+        val tablet = LayoutProfile.forLandscape(2560, 1600)
+        val store = FakeStore()
+        val input = RecordingInput()
+        val logger = RecordingLogger()
+        val frames = ArrayDeque(
+            listOf(
+                // Already cleared 3/3 -> must NOT switch characters; enters challenge directly!
+                listOf(
+                    OcrLine("06 库拉蒂", 420, 620),
+                    OcrLine("开局时，牌组中有26张月亮牌和26张羽毛牌", 500, 740),
+                    OcrLine("56/300", 2313, 82),
+                    OcrLine("挑战", 2095, 1418),
+                    OcrLine("已完成3/3", 2095, 1490),
+                ),
+                // Difficulty select -> starts run.
+                listOf(
+                    OcrLine("56/300", 2313, 82),
+                    OcrLine("难度III", 2100, 420),
+                    OcrLine("开始竞秘", 2074, 1487),
+                ),
+                // Win reward page (1/20, cost 5, stamina 56/300 -> adjust to 11/20 or claim directly if 9/9).
+                listOf(
+                    OcrLine("56/300", 2313, 82),
+                    OcrLine("竞秘成功", 1280, 315),
+                    OcrLine("11/20", 1280, 912),
+                    OcrLine("消耗：55", 1861, 1401),
+                    OcrLine("退出", 722, 1486),
+                    OcrLine("重新挑战", 1305, 1487),
+                    OcrLine("领取奖励", 1860, 1486),
+                ),
+                // Post-claim screen with 11/300 remaining -> clicks 重新挑战!
+                listOf(
+                    OcrLine("11/300", 2313, 82),
+                    OcrLine("竞秘成功", 1280, 315),
+                    OcrLine("退出", 856, 1487),
+                    OcrLine("重新挑战", 1703, 1487),
+                ),
+                // Next run post-claim screen with 3/300 remaining -> clicks 退出 and stops!
+                listOf(
+                    OcrLine("3/300", 2313, 82),
+                    OcrLine("竞秘成功", 1280, 315),
+                    OcrLine("退出", 856, 1487),
+                    OcrLine("重新挑战", 1703, 1487),
+                ),
+            ),
+        )
+        val ocr = FakeOcr(frames)
+        val pilot = PilotEngine(tablet, ocr, unusedHand, input, store, noStop, FakeClock(), logger)
+        val cfg = RunConfig(claimRewards = false, loopUntilStaminaEmpty = true)
+        CampaignEngine(tablet, ocr, pilot, input, store, noStop, FakeClock(), logger, cfg).run()
+        assertEquals(
+            listOf(
+                tablet.menuChallengeButton!!,
+                tablet.menuStartButton!!,
+                Point(1860, 1486),
+                Point(1703, 1487),
+                Point(856, 1487),
+            ),
+            input.taps,
+        )
+        assertTrue(store.rules?.moonFeather == true)
+        assertTrue(logger.lines.any { "点挑战（体力循环）" in it })
+        assertTrue(logger.lines.any { "行程已耗尽（3/300）" in it })
+    }
+
+    @Test
+    fun loopUntilStaminaEmptyStopsImmediatelyWhenStaminaAlreadyExhausted() {
+        val tablet = LayoutProfile.forLandscape(2560, 1600)
+        for (frame in listOf(
+            listOf(OcrLine("3/300", 2313, 82), OcrLine("挑战", 2095, 1418), OcrLine("已完成3/3", 2095, 1490)),
+            listOf(OcrLine("3/300", 2313, 82), OcrLine("开始竞秘", 2074, 1487)),
+        )) {
+            val input = RecordingInput()
+            val logger = RecordingLogger()
+            val ocr = FakeOcr(ArrayDeque(listOf(frame)))
+            val pilot = PilotEngine(tablet, ocr, unusedHand, input, FakeStore(), noStop, FakeClock(), logger)
+            CampaignEngine(
+                tablet,
+                ocr,
+                pilot,
+                input,
+                FakeStore(),
+                noStop,
+                FakeClock(),
+                logger,
+                RunConfig(loopUntilStaminaEmpty = true),
+            ).run()
+            assertTrue(input.taps.isEmpty())
+            assertTrue(logger.lines.any { "行程已耗尽（3/300）" in it })
+        }
+    }
+
+    @Test
+    fun loopUntilStaminaEmptyExitsOnRewardScreenOrAfterRefillCancel() {
+        val tablet = LayoutProfile.forLandscape(2560, 1600)
+        // Case A: reward screen with 3/300 skips/exits and stops.
+        run {
+            val frames = ArrayDeque(
+                listOf(
+                    listOf(
+                        OcrLine("3/300", 2313, 82),
+                        OcrLine("竞秘成功", 1280, 315),
+                        OcrLine("1/18", 1280, 912),
+                        OcrLine("消耗：5", 1861, 1401),
+                        OcrLine("退出", 722, 1486),
+                        OcrLine("重新挑战", 1305, 1487),
+                        OcrLine("领取奖励", 1860, 1486),
+                    ),
+                ),
+            )
+            val input = RecordingInput()
+            val logger = RecordingLogger()
+            val ocr = FakeOcr(frames)
+            val pilot = PilotEngine(tablet, ocr, unusedHand, input, FakeStore(), noStop, FakeClock(), logger)
+            CampaignEngine(
+                tablet,
+                ocr,
+                pilot,
+                input,
+                FakeStore(),
+                noStop,
+                FakeClock(),
+                logger,
+                RunConfig(claimRewards = false, loopUntilStaminaEmpty = true),
+            ).run()
+            assertEquals(listOf(Point(722, 1486)), input.taps)
+            assertTrue(logger.lines.any { "行程已耗尽（3/300）" in it })
+        }
+        // Case B: refill popup cancels, then reward screen exits and stops.
+        run {
+            val frames = ArrayDeque(
+                listOf(
+                    listOf(
+                        OcrLine("行程不足", 1280, 600),
+                        OcrLine("取消", 1000, 900),
+                        OcrLine("确认", 1560, 900),
+                    ),
+                    listOf(
+                        OcrLine("20/300", 2313, 82),
+                        OcrLine("竞秘成功", 1280, 315),
+                        OcrLine("1/18", 1280, 912),
+                        OcrLine("消耗：5", 1861, 1401),
+                        OcrLine("退出", 722, 1486),
+                        OcrLine("重新挑战", 1305, 1487),
+                        OcrLine("领取奖励", 1860, 1486),
+                    ),
+                ),
+            )
+            val input = RecordingInput()
+            val logger = RecordingLogger()
+            val ocr = FakeOcr(frames)
+            val pilot = PilotEngine(tablet, ocr, unusedHand, input, FakeStore(), noStop, FakeClock(), logger)
+            CampaignEngine(
+                tablet,
+                ocr,
+                pilot,
+                input,
+                FakeStore(),
+                noStop,
+                FakeClock(),
+                logger,
+                RunConfig(loopUntilStaminaEmpty = true),
+            ).run()
+            assertEquals(listOf(Point(1000, 900), Point(722, 1486)), input.taps)
+            assertTrue(logger.lines.any { "取消补充，不购买" in it })
+            assertTrue(logger.lines.any { "循环结束" in it })
+        }
+    }
+
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 }

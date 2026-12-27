@@ -204,6 +204,7 @@ private fun DashboardScreen(
     var enhanced by remember { mutableStateOf(true) }
     var claimRewards by remember { mutableStateOf(true) }
     var oneCharacter by remember { mutableStateOf(false) }
+    var loopUntilStaminaEmpty by remember { mutableStateOf(false) }
     var kuratiFlush by remember { mutableStateOf(false) }
     var verifySelection by remember { mutableStateOf(true) }
 
@@ -313,9 +314,22 @@ private fun DashboardScreen(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("红藤秘弈运行参数", style = MaterialTheme.typography.titleMedium)
                 ToggleRow("E_s 新策略（默认开启，满槽可能换卡）", enhanced) { enhanced = it }
-                ToggleRow("自动领奖（消耗行程）", claimRewards) { claimRewards = it }
+                ToggleRow("自动领奖（消耗行程）", claimRewards) {
+                    claimRewards = it
+                    if (!it) loopUntilStaminaEmpty = false
+                }
                 ToggleRow("选牌后二次校验", verifySelection) { verifySelection = it }
-                ToggleRow("当前角色 3/3 后停止", oneCharacter) { oneCharacter = it }
+                ToggleRow("当前角色全通后停止", oneCharacter) {
+                    oneCharacter = it
+                    if (it) loopUntilStaminaEmpty = false
+                }
+                ToggleRow("循环当前关卡直到体力耗尽", loopUntilStaminaEmpty) {
+                    loopUntilStaminaEmpty = it
+                    if (it) {
+                        oneCharacter = false
+                        claimRewards = true
+                    }
+                }
                 ToggleRow("库拉蒂追同族", kuratiFlush) { kuratiFlush = it }
 
                 Spacer(Modifier.height(8.dp))
@@ -341,6 +355,7 @@ private fun DashboardScreen(
                                 putExtra(RunnerForegroundService.EXTRA_VERIFY_SELECTION, verifySelection)
                                 putExtra(RunnerForegroundService.EXTRA_CLAIM_REWARDS, claimRewards)
                                 putExtra(RunnerForegroundService.EXTRA_ONE_CHARACTER, oneCharacter)
+                                putExtra(RunnerForegroundService.EXTRA_LOOP_UNTIL_STAMINA_EMPTY, loopUntilStaminaEmpty)
                                 putExtra(RunnerForegroundService.EXTRA_KURATI_FLUSH, kuratiFlush)
                             }
                             ContextCompat.startForegroundService(activity, intent)

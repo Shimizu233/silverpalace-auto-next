@@ -16,7 +16,6 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.ceil
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -35,7 +34,7 @@ import kotlin.math.roundToInt
 class PpOcrV6Engine(
     private val modelDir: File,
     private val frameProvider: () -> RgbImage?,
-    private val detLimitSideLen: Int = 1280,
+    private val detLimitSideLen: Int = 960,
     private val detThreshold: Float = 0.3f,
     private val boxScoreThreshold: Float = 0.5f,
     private val detUnclipRatio: Float = 1.6f,
@@ -51,6 +50,16 @@ class PpOcrV6Engine(
 
     private var detBuffer: FloatBuffer? = null
     private var recBuffer: FloatBuffer? = null
+    private var visitedBuf: BooleanArray = BooleanArray(0)
+    private var queueBuf: IntArray = IntArray(0)
+
+    @Volatile
+    var lastDetMs: Long = 0L
+        private set
+
+    @Volatile
+    var lastRecMs: Long = 0L
+        private set
 
     fun hasModels(): Boolean =
         File(modelDir, DET_FILE).isFile &&
@@ -63,8 +72,10 @@ class PpOcrV6Engine(
         if (!hasModels()) return false
         val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
         val opts = OrtSession.SessionOptions().apply {
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setIntraOpNumThreads(intraOpThreads)
             setInterOpNumThreads(1)
+            addConfigEntry("session.intra_op.allow_spinning", "0")
         }
         opts.use {
             val det = ortEnv.createSession(File(modelDir, DET_FILE).absolutePath, it)
@@ -102,7 +113,7 @@ class PpOcrV6Engine(
         } else {
             crop
         }
-        val (text, score) = recognizeCropOnly(input)
+        val (text, score) = recognizeCropOnly(input, minWidth = 320)
         return if (text.isNotBlank() && score >= dropScore) {
             listOf(OcrLine(text, (region.left + region.right) / 2, (region.top + region.bottom) / 2, region))
         } else {
@@ -116,7 +127,7 @@ class PpOcrV6Engine(
         if (!ensureLoaded()) return null
         val crop = frame.crop(region.left, region.top, region.width, region.height)
         if (crop.width <= 0 || crop.height <= 0) return null
-        val (text, score) = recognizeCropOnly(crop)
+        val (text, score) = recognizeCropOnly(crop, minWidth = 320)
         if (score < dropScore) return null
         val digits = text.filter { it.isDigit() }
         return digits.toIntOrNull()
@@ -136,7 +147,7 @@ class PpOcrV6Engine(
         val crop = frame.crop(rect.left, rect.top, rect.width, rect.height)
         if (crop.width <= 0 || crop.height <= 0) return null
         val scaled = ImageOps.resizeBilinear(crop, crop.width * 3, crop.height * 3)
-        val (text, score) = recognizeCropOnly(scaled)
+        val (text, score) = recognizeCropOnly(scaled, minWidth = 320)
         if (score < dropScore) return null
         val trimmed = text.trim().filter { it.isDigit() }
         return trimmed.toIntOrNull()?.takeIf { it in 0..19 }
@@ -144,7 +155,10 @@ class PpOcrV6Engine(
 
     @Synchronized
     fun detectAndRecognize(frame: RgbImage): List<OcrLine> {
+        val t0 = System.nanoTime()
         val boxes = detectBoxes(frame)
+        val t1 = System.nanoTime()
+        lastDetMs = (t1 - t0) / 1_000_000L
         val results = ArrayList<OcrLine>(boxes.size)
         for (box in boxes) {
             val crop = frame.crop(box.left, box.top, box.width, box.height)
@@ -164,6 +178,7 @@ class PpOcrV6Engine(
                 }
             }
         }
+        lastRecMs = (System.nanoTime() - t1) / 1_000_000L
         return results
     }
 
@@ -202,21 +217,22 @@ class PpOcrV6Engine(
         val tensor = OnnxTensor.createTensor(ortEnv, buf, longArrayOf(1, 3, resizeH.toLong(), resizeW.toLong()))
         tensor.use {
             session.run(mapOf(detInputName to it)).use { output ->
-                val raw = extractFloatPlane(output[0].value, resizeH, resizeW) ?: return emptyList()
-                return extractConnectedBoxes(raw, resizeW, resizeH, frame.width, frame.height)
+                val outTensor = output[0] as? OnnxTensor ?: return emptyList()
+                val probBuf = outTensor.floatBuffer ?: return emptyList()
+                return extractConnectedBoxes(probBuf, resizeW, resizeH, frame.width, frame.height)
             }
         }
     }
 
     /** Fast SVTR_LCNet + CTC recognition on a cropped text line (skips DBNet). */
     @Synchronized
-    fun recognizeCropOnly(crop: RgbImage): Pair<String, Float> {
+    fun recognizeCropOnly(crop: RgbImage, minWidth: Int = 48): Pair<String, Float> {
         val ortEnv = env ?: return "" to 0f
         val session = recSession ?: return "" to 0f
         val targetH = 48
         val aspect = crop.width.toFloat() / crop.height.coerceAtLeast(1)
         val resizedW = max(1, ceil(targetH * aspect).toInt()).coerceAtMost(1280)
-        val tensorW = max(320, resizedW)
+        val tensorW = alignedRecWidth(resizedW, minWidth = minWidth)
         val resized = if (crop.width == resizedW && crop.height == targetH) {
             crop
         } else {
@@ -227,7 +243,7 @@ class PpOcrV6Engine(
         val buf = acquireBuffer(recBuffer, totalFloats).also { recBuffer = it }
         buf.clear()
         buf.limit(totalFloats)
-        // Match predict_rec.py: BGR planes normalized to [-1, 1], right-padded with 0f to width >= 320.
+        // Match predict_rec.py: BGR planes normalized to [-1, 1], right-padded with 0f to aligned width.
         for (y in 0 until targetH) {
             val srcRow = y * resizedW
             val dstRow = y * tensorW
@@ -248,19 +264,24 @@ class PpOcrV6Engine(
         val tensor = OnnxTensor.createTensor(ortEnv, buf, longArrayOf(1, 3, targetH.toLong(), tensorW.toLong()))
         tensor.use {
             session.run(mapOf(recInputName to it)).use { output ->
-                @Suppress("UNCHECKED_CAST")
-                val probs = output[0].value as? Array<Array<FloatArray>> ?: return "" to 0f
-                val steps = probs[0]
+                val outTensor = output[0] as? OnnxTensor ?: return "" to 0f
+                val shape = outTensor.info.shape
+                if (shape.size < 3) return "" to 0f
+                val steps = shape[1].toInt()
+                val classes = shape[2].toInt()
+                val fb = outTensor.floatBuffer ?: return "" to 0f
                 val sb = StringBuilder()
                 var prevIdx = 0
                 var scoreSum = 0f
                 var charCount = 0
-                for (step in steps) {
+                for (s in 0 until steps) {
+                    val base = s * classes
                     var bestIdx = 0
-                    var bestProb = step[0]
-                    for (c in 1 until step.size) {
-                        if (step[c] > bestProb) {
-                            bestProb = step[c]
+                    var bestProb = fb.get(base)
+                    for (c in 1 until classes) {
+                        val prob = fb.get(base + c)
+                        if (prob > bestProb) {
+                            bestProb = prob
                             bestIdx = c
                         }
                     }
@@ -277,33 +298,31 @@ class PpOcrV6Engine(
         }
     }
 
-    private fun extractFloatPlane(value: Any?, h: Int, w: Int): FloatArray? {
-        val out = FloatArray(h * w)
-        @Suppress("UNCHECKED_CAST")
-        val arr4 = value as? Array<Array<Array<FloatArray>>> ?: return null
-        val plane = arr4[0][0]
-        for (y in 0 until h) {
-            plane[y].copyInto(out, y * w, 0, min(w, plane[y].size))
-        }
-        return out
-    }
-
     private fun extractConnectedBoxes(
-        prob: FloatArray,
+        prob: FloatBuffer,
         w: Int,
         h: Int,
         origW: Int,
         origH: Int,
     ): List<Rect> {
-        val visited = BooleanArray(w * h)
-        val queue = IntArray(w * h)
+        val total = w * h
+        if (visitedBuf.size < total) {
+            visitedBuf = BooleanArray(total)
+        } else {
+            visitedBuf.fill(false, 0, total)
+        }
+        if (queueBuf.size < total) {
+            queueBuf = IntArray(total)
+        }
+        val visited = visitedBuf
+        val queue = queueBuf
         val scaleX = origW.toFloat() / w
         val scaleY = origH.toFloat() / h
         val boxes = ArrayList<Rect>()
         for (y in 0 until h) {
             for (x in 0 until w) {
                 val start = y * w + x
-                if (visited[start] || prob[start] <= detThreshold) continue
+                if (visited[start] || prob.get(start) <= detThreshold) continue
                 var head = 0
                 var tail = 0
                 queue[tail++] = start
@@ -318,22 +337,22 @@ class PpOcrV6Engine(
                     val idx = queue[head++]
                     val cy = idx / w
                     val cx = idx - cy * w
-                    sumScore += prob[idx]
+                    sumScore += prob.get(idx)
                     count++
                     if (cx < minX) minX = cx
                     if (cx > maxX) maxX = cx
                     if (cy < minY) minY = cy
                     if (cy > maxY) maxY = cy
-                    if (cx > 0 && !visited[idx - 1] && prob[idx - 1] > detThreshold) {
+                    if (cx > 0 && !visited[idx - 1] && prob.get(idx - 1) > detThreshold) {
                         visited[idx - 1] = true; queue[tail++] = idx - 1
                     }
-                    if (cx + 1 < w && !visited[idx + 1] && prob[idx + 1] > detThreshold) {
+                    if (cx + 1 < w && !visited[idx + 1] && prob.get(idx + 1) > detThreshold) {
                         visited[idx + 1] = true; queue[tail++] = idx + 1
                     }
-                    if (cy > 0 && !visited[idx - w] && prob[idx - w] > detThreshold) {
+                    if (cy > 0 && !visited[idx - w] && prob.get(idx - w) > detThreshold) {
                         visited[idx - w] = true; queue[tail++] = idx - w
                     }
-                    if (cy + 1 < h && !visited[idx + w] && prob[idx + w] > detThreshold) {
+                    if (cy + 1 < h && !visited[idx + w] && prob.get(idx + w) > detThreshold) {
                         visited[idx + w] = true; queue[tail++] = idx + w
                     }
                 }
@@ -367,6 +386,8 @@ class PpOcrV6Engine(
         recSession = null
         detBuffer = null
         recBuffer = null
+        visitedBuf = BooleanArray(0)
+        queueBuf = IntArray(0)
         dictionary = emptyList()
     }
 
@@ -375,6 +396,9 @@ class PpOcrV6Engine(
         const val REC_FILE = "rec.onnx"
         const val DICT_FILE = "ppocrv6_dict.txt"
         private val CJK_GAP = Regex("(?<=[^\\x00-\\x7f]) (?=[^\\x00-\\x7f])")
+
+        fun alignedRecWidth(resizedW: Int, minWidth: Int = 48): Int =
+            max(minWidth, ((resizedW + 7) / 8) * 8)
 
         fun unclipPadding(bw: Int, bh: Int, unclipRatio: Float = 1.6f): Int {
             val denom = 2f * (bw + bh)

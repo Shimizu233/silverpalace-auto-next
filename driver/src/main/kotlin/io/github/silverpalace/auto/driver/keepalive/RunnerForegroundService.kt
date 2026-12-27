@@ -99,11 +99,12 @@ class RunnerForegroundService : Service() {
             }
             ACTION_START -> {
                 clearStopFlag(this)
-                val config = RunConfig(
+                val config = buildRunConfig(
                     enhanced = intent.getBooleanExtra(EXTRA_ENHANCED, true),
                     verifySelection = intent.getBooleanExtra(EXTRA_VERIFY_SELECTION, true),
                     claimRewards = intent.getBooleanExtra(EXTRA_CLAIM_REWARDS, true),
                     oneCharacter = intent.getBooleanExtra(EXTRA_ONE_CHARACTER, false),
+                    loopUntilStaminaEmpty = intent.getBooleanExtra(EXTRA_LOOP_UNTIL_STAMINA_EMPTY, false),
                     kuratiFlush = intent.getBooleanExtra(EXTRA_KURATI_FLUSH, false),
                 )
                 startCampaign(config)
@@ -235,7 +236,7 @@ class RunnerForegroundService : Service() {
                     }，模板 ${handGeometry.glyphWidth}×${handGeometry.glyphHeight}）",
                 )
                 GameA11yService.instance?.overlay?.updateStatus("红藤运行中")
-                val engine = PpOcrV6Engine(modelDir, cachedFrameProvider, detLimitSideLen = 1600, intraOpThreads = 4).also { ocrEngine = it }
+                val engine = PpOcrV6Engine(modelDir, cachedFrameProvider, detLimitSideLen = 960, intraOpThreads = 2).also { ocrEngine = it }
                 if (!engine.hasModels()) {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${modelDir.absolutePath}")
                     return@execute
@@ -257,7 +258,7 @@ class RunnerForegroundService : Service() {
                                 (line.cx < layout.uidCornerMaxX && line.cy > layout.uidCornerMinY)
                         }
                         val t2 = SystemClock.uptimeMillis()
-                        appendLog("[perf] full cap=${t1 - t0}ms ocr=${t2 - t1}ms src=$src lines=${lines.size}")
+                        appendLog("[perf] full cap=${t1 - t0}ms det=${engine.lastDetMs}ms rec=${engine.lastRecMs}ms ocr=${t2 - t1}ms src=$src lines=${lines.size}")
                         return lines
                     }
 
@@ -490,6 +491,7 @@ class RunnerForegroundService : Service() {
         const val EXTRA_VERIFY_SELECTION = "verify_selection"
         const val EXTRA_CLAIM_REWARDS = "claim_rewards"
         const val EXTRA_ONE_CHARACTER = "one_character"
+        const val EXTRA_LOOP_UNTIL_STAMINA_EMPTY = "loop_until_stamina_empty"
         const val EXTRA_KURATI_FLUSH = "kurati_flush"
         const val PREFS_STATUS = "sp_runner_status"
         const val KEY_RUNNING = "running"
@@ -500,6 +502,22 @@ class RunnerForegroundService : Service() {
         private const val CHANNEL_ID = "sp_runner"
         private const val NOTIFICATION_ID = 2001
         private val shizukuRequested = AtomicBoolean(false)
+
+        fun buildRunConfig(
+            enhanced: Boolean,
+            verifySelection: Boolean,
+            claimRewards: Boolean,
+            oneCharacter: Boolean,
+            loopUntilStaminaEmpty: Boolean,
+            kuratiFlush: Boolean,
+        ): RunConfig = RunConfig(
+            enhanced = enhanced,
+            verifySelection = verifySelection,
+            claimRewards = if (loopUntilStaminaEmpty) true else claimRewards,
+            oneCharacter = if (loopUntilStaminaEmpty) false else oneCharacter,
+            loopUntilStaminaEmpty = loopUntilStaminaEmpty,
+            kuratiFlush = kuratiFlush,
+        )
 
         fun isRunning(context: Context): Boolean {
             val raw = runCatching {

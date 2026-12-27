@@ -510,16 +510,19 @@ class PilotEngine(
         clock.sleepMs(if (move.kind == MoveKind.PLAY) 2600L else 1000L)
     }
 
-    private fun runEsShop(state: MutableStateRef): Boolean {
+    private fun runEsShop(state: MutableStateRef, initialLines: List<OcrLine>? = null): Boolean {
         val sl: ShopSlotLayout = layout.requireValue(layout.shopSlots, "shopSlots")
         val rerollBtn = layout.requirePoint(layout.shopRerollButton, "shopRerollButton")
         val rerollTolX = layout.requireValue(layout.shopRerollTolX, "shopRerollTolX")
         val rerollTolY = layout.requireValue(layout.shopRerollTolY, "shopRerollTolY")
         val rnd = state.value.curRound?.split("/")?.get(0)?.toIntOrNull() ?: return false
         var rerolls = 0
+        var pendingLines = initialLines?.takeIf {
+            shopReady(it) && KNOWER_COUNT_REGEX.containsMatchIn(compactText(it))
+        }
         for (step in 0 until 12) {
             checkStop()
-            var lines = ocr.readFullScreen()
+            var lines = pendingLines?.also { pendingLines = null } ?: ocr.readFullScreen()
             if (!shopReady(lines)) return false
             val countMatch = KNOWER_COUNT_REGEX.find(compactText(lines))
             if (countMatch == null) {
@@ -608,16 +611,19 @@ class PilotEngine(
         return shopReady(ocr.readFullScreen())
     }
 
-    private fun runClassicShop(state: MutableStateRef): Boolean {
+    private fun runClassicShop(state: MutableStateRef, initialLines: List<OcrLine>? = null): Boolean {
         val rerollBtn = layout.requirePoint(layout.shopRerollButton, "shopRerollButton")
         val rerollTolX = layout.requireValue(layout.shopRerollTolX, "shopRerollTolX")
         val nextBtn = layout.requirePoint(layout.shopNextRoundButton, "shopNextRoundButton")
         val nextTolX = layout.requireValue(layout.shopNextRoundTolX, "shopNextRoundTolX")
         val nextTolY = layout.requireValue(layout.shopNextRoundTolY, "shopNextRoundTolY")
+        var pendingLines = initialLines?.takeIf {
+            KNOWER_COUNT_REGEX.containsMatchIn(compactText(it))
+        }
 
         for (turn in 0 until 7) {
             checkStop()
-            val lines = ocr.readFullScreen()
+            val lines = pendingLines?.also { pendingLines = null } ?: ocr.readFullScreen()
             val text = compactText(lines)
             if ("桌边服务" !in text || "下一回合" !in text || "领取" in text || "确认" in text) return false
             var money = ocr.readMoney(freshFrame = true)
@@ -732,22 +738,23 @@ class PilotEngine(
         }
     }
 
-    private fun handleShop(state: MutableStateRef): Boolean {
+    private fun handleShop(state: MutableStateRef, initialLines: List<OcrLine>? = null): Boolean {
         val round = state.value.curRound.orEmpty()
         return if (config.enhanced && ES_SHOP_ROUNDS.matches(round)) {
-            runEsShop(state)
+            runEsShop(state, initialLines)
         } else {
-            runClassicShop(state)
+            runClassicShop(state, initialLines)
         }
     }
 
-    fun runUntilMenu(initialState: GameState = store.load()) {
+    fun runUntilMenu(initialState: GameState = store.load(), initialLines: List<OcrLine>? = null) {
         val state = MutableStateRef(initialState)
         var idleStart = clock.nowMs()
         var lastText = ""
+        var pendingLines = initialLines
         while (clock.nowMs() - idleStart < 24_000L) {
             checkStop()
-            val lines = ocr.readFullScreen()
+            val lines = pendingLines?.also { pendingLines = null } ?: ocr.readFullScreen()
             val t = compactText(lines)
             lastText = t
             when {
@@ -763,7 +770,7 @@ class PilotEngine(
                     return
                 }
                 "桌边服务" in t && "下一回合" in t -> {
-                    if (!handleShop(state)) return
+                    if (!handleShop(state, lines)) return
                     click(layout.requirePoint(layout.shopNextRoundButton, "shopNextRoundButton"), 1300L)
                 }
                 "回合开始" in t && "对手得分" in t -> {
