@@ -269,8 +269,13 @@ object ClassicStrategy {
         }
 
         val cardRanks = cards.mapTo(HashSet()) { it.rank.index }
-        for (r in 0 until 9) {
-            val runs = (r until r + 5).toSet()
+        val straightRuns = buildList {
+            add(setOf(Rank.ACE.index, Rank.TWO.index, Rank.THREE.index, Rank.FOUR.index, Rank.FIVE.index))
+            for (r in 0 until 9) {
+                add((r until r + 5).toSet())
+            }
+        }
+        for (runs in straightRuns) {
             if (cardRanks.intersect(runs).size >= 4) {
                 keep { i, c ->
                     c.rank.index in runs && (0 until i).none { prev -> cards[prev].rank == c.rank }

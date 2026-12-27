@@ -174,13 +174,14 @@ class CampaignEngine(
                 if ("领取奖励" in text) {
                     val reward = findButton(lines, "领取奖励")
                     val retry = findButton(lines, "重新挑战")
-                    val skip = findButton(lines, "跳过") ?: findButton(lines, "跳过并退出")
+                    val skipPlain = findButton(lines, "跳过")
+                    val skip = skipPlain ?: findButton(lines, "跳过并退出")
                     if (reward == null || (retry == null && skip == null)) {
                         logger.log("STOP 结算按钮未确认")
                         return
                     }
                     val won = "竞秘成功" in text || (lastOutcome == "win" && "失败" !in text)
-                    val lost = !won && ("失败" in text || (retry != null && skip == null))
+                    val lost = !won && ("失败" in text || (retry != null && skipPlain == null))
                     if (won) {
                         lastOutcome = "win"
                         losses = 0

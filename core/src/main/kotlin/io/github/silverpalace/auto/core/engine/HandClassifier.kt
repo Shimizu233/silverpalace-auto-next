@@ -2,6 +2,7 @@ package io.github.silverpalace.auto.core.engine
 
 import io.github.silverpalace.auto.core.model.Card
 import io.github.silverpalace.auto.core.model.HandType
+import io.github.silverpalace.auto.core.model.Rank
 import io.github.silverpalace.auto.core.model.Suit
 
 object HandClassifier {
@@ -19,7 +20,8 @@ object HandClassifier {
             suits.add(c.suit)
         }
         val flush = cards.size == 5 && suits.size == 1
-        val straight = cards.size == 5 && counts.size == 5 && (maxRank - minRank == 4)
+        val straight = cards.size == 5 && counts.size == 5 &&
+            (maxRank - minRank == 4 || counts.keys == LOW_ACE_STRAIGHT_INDICES)
         val kind = counts.values.sortedDescending()
         return when {
             straight && flush -> HandType.ROYAL_FLUSH
@@ -55,14 +57,19 @@ object HandClassifier {
         var name = classify(effectiveCards)
         if (hasLeap && cards.size == 5 && name in LEAP_ELIGIBLE) {
             val sortedRanks = cards.map { it.rank.index }.sorted()
+            val sortedLowAce = cards.map { if (it.rank == Rank.ACE) -1 else it.rank.index }.sorted()
             if (sortedRanks.distinct().size == 5 &&
-                sortedRanks.zipWithNext().all { (a, b) -> (b - a) in 1..2 }
+                listOf(sortedRanks, sortedLowAce).any { seq ->
+                    seq.zipWithNext().all { (a, b) -> (b - a) in 1..2 }
+                }
             ) {
                 name = if (name == HandType.FLUSH) HandType.ROYAL_FLUSH else HandType.STRAIGHT
             }
         }
         return name
     }
+
+    private val LOW_ACE_STRAIGHT_INDICES = setOf(0, 1, 2, 3, 12)
 
     private val LEAP_ELIGIBLE = setOf(
         HandType.THREE_OF_A_KIND,

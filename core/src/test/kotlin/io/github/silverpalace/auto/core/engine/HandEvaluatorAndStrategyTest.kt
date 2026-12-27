@@ -293,4 +293,101 @@ class HandEvaluatorAndStrategyTest {
             MarketPolicy.offers(kuratiShop.copy(focusShop = true), shopLines, pcLayout).map { it.name },
         )
     }
+
+    @Test
+    fun lowAceStraightAndSkipStraight() {
+        assertEquals(HandType.STRAIGHT, HandClassifier.classify(Card.parseHand("AM 2R 3S 4F 5M")))
+        assertEquals(HandType.ROYAL_FLUSH, HandClassifier.classify(Card.parseHand("AM 2M 3M 4M 5M")))
+        val st = GameState(knowers = listOf(Knower(id = "named", name = "跳跃")), plays = 4, disc = 3)
+        assertEquals(HandType.STRAIGHT, HandEvaluator.evaluate(Card.parseHand("AM 3R 4S 5F 6M"), st).handType)
+        assertEquals(HandType.ROYAL_FLUSH, HandEvaluator.evaluate(Card.parseHand("AM 3M 5M 7M 9M"), st).handType)
+    }
+
+    @Test
+    fun lateLastStandWithoutMultiplier() {
+        val st = GameState(
+            curRound = "9/14",
+            slots = 6,
+            knowers = listOf("跳跃", "辐射", "特权", "节俭").map { Knower(name = it) },
+        )
+        val offers = listOf(OcrLine("最后一战", 646, 309), OcrLine("罕见", 750, 309))
+        assertEquals(listOf("最后一战"), MarketPolicy.offers(st, offers, pcLayout).map { it.name })
+    }
+
+    @Test
+    fun earlyLagerRestraintWithoutKnowers() {
+        val st = GameState(curRound = "2/14", slots = 6)
+        val offers = listOf(OcrLine("孤独拉格", 646, 309), OcrLine("提升散证等级", 646, 365))
+        assertTrue(MarketPolicy.offers(st, offers, pcLayout).isEmpty())
+    }
+
+    @Test
+    fun newKnowersScoringAndSynergy() {
+        val stPub = GameState(
+            knowers = listOf(Knower(name = "公信之冠")),
+            levels = mapOf(HandType.HIGH_CARD to HandLevel(20, 3)),
+            plays = 3,
+            disc = 3,
+        )
+        assertEquals(23.0, HandEvaluator.evaluate(Card.parseHand("AS"), stPub).red)
+
+        val stBadLevel = GameState(
+            knowers = listOf(Knower(name = "公信之冠")),
+            levels = mapOf(HandType.HIGH_CARD to HandLevel(-5, 2)),
+        )
+        assertEquals(20.0, HandEvaluator.evaluate(Card.parseHand("9M 9R"), stBadLevel).red)
+
+        val stUnused = GameState(
+            knowers = listOf(Knower(name = "孤行之冠"), Knower(name = "稳定结构")),
+            plays = 3,
+            disc = 3,
+        )
+        assertEquals(25.0, HandEvaluator.evaluate(Card.parseHand("9M 9R 4S 2F"), stUnused).red)
+
+        val stFace = GameState(
+            knowers = listOf(Knower(name = "群像"), Knower(name = "上流阶层"), Knower(name = "加冕")),
+            plays = 3,
+            disc = 3,
+        )
+        val faceRes = HandEvaluator.evaluate(Card.parseHand("9M"), stFace)
+        assertEquals(49, faceRes.blue)
+        assertEquals(1.0, faceRes.red)
+
+        val qunxiangJoy = listOf(OcrLine("群像", 646, 309), OcrLine("愉悦：可信度x1.5", 750, 365))
+        assertTrue(MarketPolicy.offers(GameState(curRound = "3/14", slots = 6), qunxiangJoy, pcLayout).isEmpty())
+        val withSynergy = GameState(curRound = "3/14", slots = 6, knowers = listOf(Knower(name = "上流阶层")))
+        assertEquals(listOf("群像"), MarketPolicy.offers(withSynergy, qunxiangJoy, pcLayout).map { it.name })
+
+        val evenOffer = listOf(OcrLine("偶合之冠", 646, 309), OcrLine("普通", 750, 309))
+        assertTrue(MarketPolicy.offers(GameState(curRound = "3/14", slots = 5, noFace = false), evenOffer, pcLayout).isEmpty())
+        assertEquals(
+            listOf("偶合之冠"),
+            MarketPolicy.offers(GameState(curRound = "3/14", slots = 5, noFace = true), evenOffer, pcLayout).map { it.name },
+        )
+    }
+
+    @Test
+    fun kuratiZeroWeightBlocksEditionAndSynergy() {
+        val st = GameState(
+            moonFeather = true,
+            focusShop = true,
+            slots = 5,
+            curRound = "4/14",
+            knowers = listOf(Knower(name = "首秀")),
+        )
+        val shop = listOf(OcrLine("群像", 646, 309), OcrLine("愉悦：可信度x1.5", 750, 365))
+        assertTrue(MarketPolicy.offers(st, shop, pcLayout).isEmpty())
+        assertEquals(listOf("群像"), MarketPolicy.offers(st.copy(focusShop = false), shop, pcLayout).map { it.name })
+    }
+
+    @Test
+    fun emergencyRerollGuards() {
+        val base = GameState(curRound = "3/14", slots = 6, knowers = listOf(Knower(name = "节俭")))
+        assertTrue(MarketPolicy.shouldReroll(base, 14, 0, countKnown = true, refreshed = false))
+        assertFalse(MarketPolicy.shouldReroll(base, 14, 0, countKnown = true, refreshed = true))
+        assertFalse(MarketPolicy.shouldReroll(base.copy(slots = 1), 14, 0))
+        for (badRound in listOf("2/14", "14/14", "9/4", "3/0")) {
+            assertFalse(MarketPolicy.shouldReroll(base.copy(curRound = badRound), 14, 0), badRound)
+        }
+    }
 }

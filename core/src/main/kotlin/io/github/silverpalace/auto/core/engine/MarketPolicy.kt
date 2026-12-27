@@ -24,13 +24,19 @@ data class MarketOffer(
 object MarketPolicy {
     val WEIGHTS: Map<String, Int> = mapOf(
         "二进之冠" to 13, "双射之冠" to 16, "同盟" to 12, "苦修" to 13, "节俭" to 14, "加冕" to 13,
-        "饱和集" to 10, "穷途之冠" to 12, "辐射" to 9, "同谋" to 10, "上流阶层" to 9, "孪生之冠" to 11,
+        "饱和集" to 10, "穷途之冠" to 12,
+        "公信之冠" to 15, "孤行之冠" to 15, "稳定结构" to 13, "好事之徒" to 13, "镜中之冠" to 10,
+        "同乐之冠" to 10, "众者之冠" to 9, "流淌之冠" to 9, "奇巧之冠" to 8, "白银生长" to 10, "群像" to 6,
+        "辐射" to 9, "同谋" to 10, "上流阶层" to 9, "孪生之冠" to 11,
         "双子之冠" to 8, "最后一战" to 10, "安可" to 7, "亲与爱" to 9, "顺与从" to 8, "跳跃" to 7,
         "偶数至上" to 6, "奇数至上" to 6, "储君之冠" to 8, "特权" to 9, "首秀" to 7, "默契之冠" to 8,
         "血亲之冠" to 7, "偶合之冠" to 7, "金月之冠" to 7, "霜雪之冠" to 7, "长风之冠" to 7, "血蔷之冠" to 7,
     )
 
     val KURATI_WEIGHTS: Map<String, Int> = WEIGHTS + mapOf(
+        "公信之冠" to 0, "孤行之冠" to 0, "稳定结构" to 0, "好事之徒" to 0,
+        "镜中之冠" to 0, "同乐之冠" to 0, "众者之冠" to 0, "流淌之冠" to 0,
+        "奇巧之冠" to 0, "白银生长" to 0, "群像" to 0,
         "同盟" to 0, "霜雪之冠" to 0, "血蔷之冠" to 0, "饱和集" to 19, "亲与爱" to 19,
         "血亲之冠" to 13, "金月之冠" to 12, "长风之冠" to 12, "首秀" to 11, "偶合之冠" to 11,
         "特权" to 14, "储君之冠" to 12, "最后一战" to 15, "苦修" to 17, "节俭" to 10,
@@ -67,6 +73,10 @@ object MarketPolicy {
     private val JOY_REGEX = Regex("[愉怵]悦[：:]")
     private val ROUND_PROGRESS = Regex("([0-9]+)/([0-9]+)")
     private val NO_FACE_KNOWERS = setOf("加冕", "上流阶层", "首秀", "安可")
+    private val UNUSED_KNOWERS = setOf("二进之冠", "孤行之冠", "稳定结构")
+    private val FACE_SYNERGY_KNOWERS = setOf("上流阶层", "首秀", "安可")
+    private val NO_FACE_BOOST_KNOWERS = setOf("偶合之冠", "偶数至上", "奇数至上", "奇巧之冠")
+    private val MULT_KNOWERS = setOf("苦修", "加冕", "亲与爱", "顺与从", "最后一战", "好事之徒")
     private val DOUBLE_BIJ_PENALTY = setOf(
         "特权", "跳跃", "首秀", "同盟", "金月之冠", "长风之冠", "血蔷之冠", "霜雪之冠", "偶合之冠",
     )
@@ -81,10 +91,17 @@ object MarketPolicy {
     ): Boolean {
         if (turn >= REROLL_TURNS) return false
         if (money >= REROLL_MIN) return true
-        if (!st.offlineEval || refreshed || !countKnown || money < 15) return false
         val slots = st.slots
-        val match = ROUND_PROGRESS.matchEntire(st.curRound.orEmpty()) ?: return false
-        if (slots <= 0 || slots - st.knowers.size < 3) return false
+        val match = ROUND_PROGRESS.matchEntire(st.curRound.orEmpty())
+        if (match != null && countKnown && !refreshed && turn == 0 && money >= 14 &&
+            slots > st.knowers.size && st.knowers.size < 3
+        ) {
+            val rnd = match.groupValues[1].toInt()
+            val total = match.groupValues[2].toInt()
+            if (rnd in 3 until total) return true
+        }
+        if (!st.offlineEval || refreshed || !countKnown || money < 15) return false
+        if (match == null || slots <= 0 || slots - st.knowers.size < 3) return false
         val rnd = match.groupValues[1].toInt()
         val total = match.groupValues[2].toInt()
         return rnd in 1 until total && total - rnd <= 3
@@ -148,6 +165,7 @@ object MarketPolicy {
                 ) w += 4
                 if (hand == HandType.FLUSH && held.any { it == "同盟" || it == "亲与爱" || it == "血亲之冠" }) w += 6
                 if (hand == HandType.STRAIGHT && held.any { it == "跳跃" || it == "顺与从" }) w += 5
+                if (held.size < 3) w -= 2
                 rec = null
                 if (focused) {
                     if (hand == HandType.FLUSH) {
@@ -159,13 +177,16 @@ object MarketPolicy {
             } else if (name in activeWeights && name !in held && freeSlots > 0 &&
                 !(st.noFace && name in NO_FACE_KNOWERS)
             ) {
-                if (name == "二进之冠" && "辐射" in held) continue
+                if (name in UNUSED_KNOWERS && "辐射" in held) continue
+                if (name == "辐射" && held.any { it in UNUSED_KNOWERS }) continue
+                if (name == "群像" && held.none { it in FACE_SYNERGY_KNOWERS }) continue
                 w = activeWeights.getValue(name)
-                var blueBonus = 0
+                if (focused && w == 0) continue
+                var blueBonus = if (name == "好事之徒") 20 else 0
                 var redBonus = 0.0
                 var joyMult = 1.0
                 if (FEAR_REGEX.containsMatchIn(desc)) {
-                    blueBonus = 50
+                    blueBonus += 50
                     w += 5
                 }
                 if (CUNNING_REGEX.containsMatchIn(desc)) {
@@ -185,9 +206,17 @@ object MarketPolicy {
                 )
                 if ("加冕" in held && name == "安可") w += 9
                 if (name == "苦修" && rnd > 8) w -= 6
+                if (name == "好事之徒" && rnd > 9) w -= 5
+                if (name == "白银生长" && rnd > 6) w -= 5
+                if (name == "群像") w += 8
+                if (name == "奇巧之冠" && "奇数至上" in held) w += 4
+                if (st.noFace && name in NO_FACE_BOOST_KNOWERS) w += 3
+                if (name == "同乐之冠" && "同盟" in held) w += 3
+                if (name == "流淌之冠" && "跳跃" in held) w += 3
                 if (name == "安可" && "上流阶层" in held) w += 5
                 if (name == "亲与爱" && "同盟" in held) w += 5
                 if (name in DOUBLE_BIJ_PENALTY && "双射之冠" in held) w -= 3
+                if (name == "最后一战" && rnd >= 7 && held.none { it in MULT_KNOWERS }) w += 2
                 if (freeSlots <= 2 && w < 11) w -= 4
                 if ("宿命" in desc && w < 10) w -= 3
                 if (focused && w < 11) continue

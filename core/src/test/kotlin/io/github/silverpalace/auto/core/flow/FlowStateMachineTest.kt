@@ -250,10 +250,11 @@ class FlowStateMachineTest {
     fun skipAndExitButtonSkipsRewardWithoutClaiming() {
         val store = FakeStore()
         val input = RecordingInput()
+        val winLine = OcrLine("竞秘成功", 1344, 240)
         val rewardBtn = OcrLine("领取奖励", 1820, 1118)
         val skipExitBtn = OcrLine("跳过并退出", 865, 1118)
         val retryBtn = OcrLine("重新挑战", 1344, 1118)
-        val ocr = FakeOcr(ArrayDeque(listOf(listOf(rewardBtn, skipExitBtn, retryBtn, OcrLine("11/300", 2420, 72)))))
+        val ocr = FakeOcr(ArrayDeque(listOf(listOf(winLine, rewardBtn, skipExitBtn, retryBtn, OcrLine("11/300", 2420, 72)))))
         val clock = FakeClock()
         val logger = RecordingLogger()
         val mob = LayoutProfile.ANDROID_2688x1216
@@ -261,6 +262,45 @@ class FlowStateMachineTest {
         val campaign = CampaignEngine(mob, ocr, pilot, input, store, noStop, clock, logger, RunConfig(claimRewards = false, oneRun = true))
         campaign.run()
         assertEquals(listOf(Point(865, 1118)), input.taps)
+    }
+
+    @Test
+    fun skipAndExitWithRetryWithoutWinIsTreatedAsLossAndAfterSettleIsWin() {
+        val mob = LayoutProfile.ANDROID_2688x1216
+        val rewardLine = listOf(
+            OcrLine("0/300", 2420, 72),
+            OcrLine("跳过并退出", 865, 1118),
+            OcrLine("重新挑战", 1344, 1118),
+            OcrLine("领取奖励", 1820, 1118),
+        )
+        run {
+            val input = RecordingInput()
+            val ocr = FakeOcr(ArrayDeque(listOf(rewardLine)))
+            val store = FakeStore()
+            val clock = FakeClock()
+            val logger = RecordingLogger()
+            val pilot = PilotEngine(mob, ocr, unusedHand, input, store, noStop, clock, logger)
+            CampaignEngine(mob, ocr, pilot, input, store, noStop, clock, logger, RunConfig(claimRewards = true, oneRun = true)).run()
+            assertTrue(input.taps.isEmpty())
+            assertTrue(logger.lines.any { "失败" in it })
+        }
+        run {
+            val input = RecordingInput()
+            val ocr = FakeOcr(
+                ArrayDeque(
+                    listOf(
+                        listOf(OcrLine("红藤尽头", 1344, 500), OcrLine("结算", 960, 1080)),
+                        rewardLine,
+                    ),
+                ),
+            )
+            val store = FakeStore()
+            val clock = FakeClock()
+            val logger = RecordingLogger()
+            val pilot = PilotEngine(mob, ocr, unusedHand, input, store, noStop, clock, logger)
+            CampaignEngine(mob, ocr, pilot, input, store, noStop, clock, logger, RunConfig(claimRewards = true, oneRun = true)).run()
+            assertEquals(listOf(mob.menuSettleButton!!, Point(865, 1118)), input.taps)
+        }
     }
 
     @Test

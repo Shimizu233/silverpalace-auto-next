@@ -481,10 +481,13 @@ class PilotEngine(
 
         if (move.kind == MoveKind.PLAY) {
             click(layout.requirePoint(layout.playButton, "playButton"), 200L)
+            val unusedCount = move.positions.size - move.eval.scoringCards.size
             val updatedKnowers = st.knowers.map { k ->
                 when {
                     k.name == "双射之冠" && move.eval.handType in ClassicStrategy.PAIR_HANDS -> k.copy(red = k.red + 8)
                     k.name == "饱和集" && move.eval.scoringCards.size == 5 -> k.copy(red = k.red + 4)
+                    k.name == "孤行之冠" && unusedCount > 0 -> k.copy(red = k.red + 4 * unusedCount)
+                    k.name == "稳定结构" && unusedCount == 2 -> k.copy(red = k.red + 10)
                     else -> k
                 }
             }
@@ -555,6 +558,7 @@ class PilotEngine(
                         log("更换未确认")
                         return false
                     }
+                    growMischiefMaker(state, store)
                     rerolls++
                     continue
                 }
@@ -692,12 +696,14 @@ class PilotEngine(
             if (bought) continue
 
             val hasReroll = lines.any { it.text.trim() == "更换" && abs(it.cx - rerollBtn.x) < rerollTolX }
-            if (money >= MarketPolicy.REROLL_MIN && turn < MarketPolicy.REROLL_TURNS && hasReroll) {
+            if (MarketPolicy.shouldReroll(st, money, turn, countKnown = countMatch != null) && hasReroll) {
                 click(rerollBtn, 1550L)
-                if (ocr.readMoney(freshFrame = true) == money) {
-                    log("更换未确认")
+                val after = ocr.readMoney(freshFrame = true)
+                if (after == null || after >= money) {
+                    log("更换未确认 $money $after")
                     return false
                 }
+                growMischiefMaker(state, store)
                 continue
             }
             return lines.any {
@@ -707,6 +713,23 @@ class PilotEngine(
             }
         }
         return false
+    }
+
+    private fun growMischiefMaker(state: MutableStateRef, store: StateStorePort) {
+        val grown = state.value.knowers.map { k ->
+            if (k.name == "好事之徒") {
+                k.copy(
+                    blue = k.blue + 20,
+                    mult = kotlin.math.round((k.mult + 0.1) * 100.0) / 100.0,
+                )
+            } else {
+                k
+            }
+        }
+        if (grown != state.value.knowers) {
+            state.value = state.value.copy(knowers = grown)
+            store.save(state.value)
+        }
     }
 
     private fun handleShop(state: MutableStateRef): Boolean {
