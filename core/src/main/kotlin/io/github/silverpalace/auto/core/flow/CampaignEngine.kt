@@ -8,6 +8,7 @@ import io.github.silverpalace.auto.core.model.OcrLine
 import io.github.silverpalace.auto.core.model.Point
 import io.github.silverpalace.auto.core.text.TraditionalToSimplified
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Outer campaign menu state machine ported from upstream `campaign.py`.
@@ -70,8 +71,12 @@ class CampaignEngine(
 
     fun rewardUnitCost(lines: List<OcrLine>, rewardBtn: OcrLine, curCount: Int): Int {
         if (curCount <= 0) return 5
+        val s = layout.uiScale.coerceAtLeast(0.5)
+        val tolX = (220.0 * s).roundToInt()
+        val topOff = (130.0 * s).roundToInt()
+        val botOff = (18.0 * s).roundToInt()
         val nearby = lines.filter {
-            abs(it.cx - rewardBtn.cx) <= 220 && it.cy in (rewardBtn.cy - 130)..(rewardBtn.cy - 20)
+            abs(it.cx - rewardBtn.cx) <= tolX && it.cy in (rewardBtn.cy - topOff)..(rewardBtn.cy - botOff)
         }
         val costMatches = nearby.mapNotNull { line ->
             val compact = line.text.replace(" ", "")
@@ -175,7 +180,7 @@ class CampaignEngine(
                     val reward = findButton(lines, "领取奖励")
                     val retry = findButton(lines, "重新挑战")
                     val skipPlain = findButton(lines, "跳过")
-                    val skip = skipPlain ?: findButton(lines, "跳过并退出")
+                    val skip = skipPlain ?: findButton(lines, "跳过并退出") ?: findButton(lines, "退出")
                     if (reward == null || (retry == null && skip == null)) {
                         logger.log("STOP 结算按钮未确认")
                         return
@@ -382,7 +387,7 @@ class CampaignEngine(
     companion object {
         private val REFILL_KEYWORDS = listOf("补充", "行程不足", "购买铁币", "铁币不足")
         private val STAMINA_REGEX = Regex("(?<!\\d)(\\d{1,3})[/／]300(?!\\d)")
-        private val CLEARED_ALL_REGEX = Regex("已通[^0-9]{0,3}(\\d+)[/／](\\d+)")
+        private val CLEARED_ALL_REGEX = Regex("已(?:通|完成)[^0-9]{0,3}(\\d+)[/／](\\d+)")
         private val DISMISS_OVERLAY_REGEX = Regex("(?:点击|点选|轻触|轻点)(?:空白处|任意处|任意位置|屏幕|画面)(?:继续|关闭)")
         private val DIFFICULTY_REGEX = Regex("难度[IVX\\d]{1,4}")
         private val REWARD_COUNT_REGEX = Regex("^(\\d{1,2})[/／](\\d{1,2})$")

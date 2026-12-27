@@ -213,7 +213,7 @@ class RunnerForegroundService : Service() {
                         if (profiles.second.calibrated) break
                     }
                     if (!loggedWait) {
-                        appendLog("等待进入白银之城横屏界面（2688×1216）…")
+                        appendLog("等待进入白银之城横屏界面…")
                         loggedWait = true
                     }
                     if (SystemClock.uptimeMillis() >= waitDeadline) {
@@ -229,13 +229,18 @@ class RunnerForegroundService : Service() {
                 if (probe == null || !handGeometry.calibrated) {
                     throw LayoutNotCalibratedException("resolution $lastSize")
                 }
+                appendLog(
+                    "已自动适配横屏 ${probe.width}×${probe.height}（缩放 ${
+                        String.format(Locale.ROOT, "%.3f", layout.uiScale)
+                    }，模板 ${handGeometry.glyphWidth}×${handGeometry.glyphHeight}）",
+                )
                 GameA11yService.instance?.overlay?.updateStatus("红藤运行中")
                 val engine = PpOcrV6Engine(modelDir, cachedFrameProvider, detLimitSideLen = 1600, intraOpThreads = 4).also { ocrEngine = it }
                 if (!engine.hasModels()) {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${modelDir.absolutePath}")
                     return@execute
                 }
-                val recognizer = HandCardRecognizer(handGeometry, MobileRankTemplates.load2688x1216())
+                val recognizer = HandCardRecognizer(handGeometry, MobileRankTemplates.loadFor(handGeometry))
                 val rawOcrPort = object : ScreenOcrPort by engine {
                     override fun readFullScreen(): List<OcrLine> {
                         val t0 = SystemClock.uptimeMillis()
@@ -513,11 +518,12 @@ class RunnerForegroundService : Service() {
             runCatching { File(context.filesDir, STOP_FLAG_FILE).delete() }
         }
 
-        fun selectProfiles(frame: RgbImage?): Pair<LayoutProfile, HandGeometryProfile> =
-            if (frame != null && frame.width == 2688 && frame.height == 1216) {
-                LayoutProfile.ANDROID_2688x1216 to HandGeometryProfile.ANDROID_2688x1216
-            } else {
-                LayoutProfile.UNCONFIGURED to HandGeometryProfile.UNCONFIGURED
+        fun selectProfiles(frame: RgbImage?): Pair<LayoutProfile, HandGeometryProfile> {
+            if (frame == null || frame.width <= frame.height || frame.width < 960 || frame.height < 540) {
+                return LayoutProfile.UNCONFIGURED to HandGeometryProfile.UNCONFIGURED
             }
+            return LayoutProfile.forLandscape(frame.width, frame.height) to
+                HandGeometryProfile.forLandscape(frame.width, frame.height)
+        }
     }
 }

@@ -1,5 +1,7 @@
 package io.github.silverpalace.auto.core.model
 
+import kotlin.math.roundToInt
+
 class LayoutNotCalibratedException(val fieldName: String) :
     IllegalStateException("Layout anchor '$fieldName' is not calibrated yet. Supply mobile screenshots to populate LayoutProfile.")
 
@@ -79,6 +81,7 @@ data class LayoutProfile(
     val name: String,
     val referenceWidth: Int? = null,
     val referenceHeight: Int? = null,
+    val uiScale: Double = 1.0,
     val playButton: Point? = null,
     val discardButton: Point? = null,
     val myScoreRect: Rect? = null,
@@ -235,6 +238,7 @@ data class LayoutProfile(
             name = "android-2688x1216",
             referenceWidth = 2688,
             referenceHeight = 1216,
+            uiScale = 1216.0 / 1080.0,
             playButton = Point(1720, 675),
             discardButton = Point(985, 675),
             myScoreRect = Rect(2080, 175, 2280, 230),
@@ -332,5 +336,132 @@ data class LayoutProfile(
                 popupDismissPoint = Point(2300, 200),
             ),
         )
+
+        /**
+         * Universal anchor-relative layout for any landscape Android phone or tablet.
+         * Derived from Unreal UMG scaling `s = min(W / 1920, H / 1080)` verified across
+         * nubia NX741J (`2688×1216`) and Pixel Tablet (`2560×1600`).
+         */
+        fun forLandscape(width: Int, height: Int): LayoutProfile {
+            if (width <= height || width < 960 || height < 540) return UNCONFIGURED
+            val s = minOf(width / 1920.0, height / 1080.0)
+            val cx = width / 2.0
+            val cy = height / 2.0
+            fun px(v: Double): Int = (v * s).roundToInt()
+            fun pt(ax: Double, ox: Double, ay: Double, oy: Double): Point = Point(
+                (ax * width + ox * s).roundToInt().coerceIn(0, width - 1),
+                (ay * height + oy * s).roundToInt().coerceIn(0, height - 1),
+            )
+            fun rect(ax: Double, l: Double, r: Double, ay: Double, t: Double, b: Double): Rect = Rect(
+                (ax * width + l * s).roundToInt().coerceIn(0, width),
+                (ay * height + t * s).roundToInt().coerceIn(0, height),
+                (ax * width + r * s).roundToInt().coerceIn(0, width),
+                (ay * height + b * s).roundToInt().coerceIn(0, height),
+            )
+            return LayoutProfile(
+                name = "android-${width}x${height}",
+                referenceWidth = width,
+                referenceHeight = height,
+                uiScale = s,
+                playButton = pt(0.5, 335.0, 1.0, -456.0),
+                discardButton = pt(0.5, -339.0, 1.0, -456.0),
+                myScoreRect = rect(1.0, -555.0, -375.0, 0.0, 154.0, 206.0),
+                oppScoreRect = rect(1.0, -275.0, -82.0, 0.0, 154.0, 206.0),
+                moneyRect = rect(0.0, 472.0, 600.0, 0.0, 36.0, 92.0),
+                moneyFallbackRect = rect(0.0, 478.0, 588.0, 0.0, 38.0, 88.0),
+                shopNextRoundButton = pt(0.5, 306.0, 1.0, -111.0),
+                shopNextRoundTolX = px(60.0),
+                shopNextRoundTolY = px(32.0),
+                shopRerollButton = pt(0.5, -264.0, 1.0, -111.0),
+                shopRerollTolX = px(60.0),
+                shopRerollTolY = px(32.0),
+                shopTitleRowYs = listOf((cy - 282.0 * s).roundToInt(), (cy - 4.0 * s).roundToInt()),
+                shopTitleRowTolY = px(24.0),
+                roundBannerDismiss = pt(0.5, 0.0, 0.0, 270.0),
+                victoryDismiss = pt(0.5, 0.0, 0.0, 270.0),
+                resetButtonAnchor = pt(0.5, -759.0, 1.0, -307.0),
+                resetButtonTolX = px(85.0),
+                resetButtonTolY = px(44.0),
+                menuChallengeButton = pt(1.0, -353.0, 1.0, -135.0),
+                menuStartButton = pt(1.0, -361.0, 1.0, -86.0),
+                menuRightArrow = pt(1.0, -130.0, 0.5, 0.0),
+                menuSettleButton = pt(0.5, -310.0, 1.0, -86.0),
+                menuSkipButton = pt(0.5, -421.0, 1.0, -86.0),
+                menuCancelButton = null,
+                menuContinuePoint = pt(0.5, 0.0, 0.5, 0.0),
+                rewardMinusButton = pt(0.5, -212.0, 0.5, -12.0),
+                rewardPlusButton = pt(0.5, 212.0, 0.5, -12.0),
+                rewardCountRect = rect(0.5, -115.0, 115.0, 0.5, 45.0, 125.0),
+                staminaMinX = (width - 500.0 * s).roundToInt().coerceAtLeast(0),
+                staminaMaxY = px(125.0),
+                myScoreAnchorMaxX = (width - 300.0 * s).roundToInt().coerceAtLeast(0),
+                myScoreAnchorMaxY = px(230.0),
+                myScoreAnchorDeltaMaxX = px(200.0),
+                raisedCardTapOffsetY = px(83.0),
+                uidCornerMaxX = px(450.0),
+                uidCornerMinY = height - px(72.0),
+                handCounter = HandCounterLayout(
+                    centerX = cx.roundToInt(),
+                    tolX = px(105.0),
+                    minY = height - px(95.0),
+                    maxY = height - px(28.0),
+                ),
+                shopSlots = ShopSlotLayout(
+                    buyButtons = listOf(
+                        pt(0.5, -127.0, 0.5, -72.0),
+                        pt(0.5, 548.0, 0.5, -72.0),
+                        pt(0.5, -127.0, 0.5, 206.0),
+                        pt(0.5, 548.0, 0.5, 206.0),
+                    ),
+                    titleOffsetX = -px(270.0),
+                    titleOffsetY = -px(210.0),
+                    titleTolX = px(95.0),
+                    titleTolY = px(24.0),
+                    rereadRectOffset = Rect(-px(350.0), -px(236.0), -px(162.0), -px(184.0)),
+                    descRectOffset = Rect(-px(355.0), -px(192.0), px(100.0), -px(52.0)),
+                    emptyRectOffset = Rect(-px(420.0), -px(265.0), px(115.0), px(32.0)),
+                    priceCropOffset = Rect(-px(52.0), -px(17.0), -px(12.0), px(17.0)),
+                    displayedPriceTolY = px(18.0),
+                    displayedPriceMergedTolX = px(50.0),
+                    displayedPriceSeparateOffsetX = -px(42.0),
+                    displayedPriceSeparateTolX = px(30.0),
+                ),
+                knowerList = KnowerListLayout(
+                    slotX = (cx - 795.0 * s).roundToInt(),
+                    labelMaxX = (cx - 660.0 * s).roundToInt(),
+                    labelMaxY = (cy - 280.0 * s).roundToInt(),
+                    firstSlotOffsetFromLabelY = px(75.0),
+                    validFirstSlotMinY = (cy - 340.0 * s).roundToInt(),
+                    validFirstSlotMaxY = (cy - 245.0 * s).roundToInt(),
+                    pitchUpToFive = px(80.0),
+                    pitchAboveFive = px(68.0),
+                    popupMinX = (cx - 710.0 * s).roundToInt(),
+                    popupMaxX = (cx - 335.0 * s).roundToInt(),
+                    popupOffsetYTop = -px(65.0),
+                    popupOffsetYBottom = px(265.0),
+                    sellBtnExpectedX = (cx - 560.0 * s).roundToInt(),
+                    sellBtnTolX = px(55.0),
+                    sellBtnTolY = px(38.0),
+                    sellTitleExpectedX = (cx - 515.0 * s).roundToInt(),
+                    sellTitleTolX = px(75.0),
+                    sellTitleOffsetY = px(54.0),
+                    sellTitleTolY = px(22.0),
+                    sellPriceExpectedX = (cx - 653.0 * s).roundToInt(),
+                    sellPriceTolX = px(44.0),
+                    sellPriceTolY = px(28.0),
+                    sellPriceCropOffset = Rect(-px(126.0), -px(20.0), -px(65.0), px(20.0)),
+                    sellRereadOffset = Rect(-px(45.0), px(31.0), px(135.0), px(73.0)),
+                    sellDescMinX = (cx - 690.0 * s).roundToInt(),
+                    sellDescMaxX = (cx - 355.0 * s).roundToInt(),
+                    sellDescLeftEdgeMaxX = (cx - 560.0 * s).roundToInt(),
+                    sellDescCharWidthPx = px(12.0).coerceAtLeast(6),
+                    sellDescOffsetYTop = px(90.0),
+                    sellDescOffsetYBottom = px(235.0),
+                    popupDismissPoint = pt(1.0, -340.0, 0.0, 175.0),
+                ),
+            )
+        }
+
+        val ANDROID_2560x1600 = forLandscape(2560, 1600)
     }
 }

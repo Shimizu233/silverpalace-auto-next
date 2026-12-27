@@ -601,5 +601,91 @@ class FlowStateMachineTest {
         assertEquals(listOf(Point(1344, 600)), input.taps)
     }
 
+    @Test
+    fun forLandscapeGeneratesBoundedProfilesAndRejectsPortrait() {
+        assertEquals(LayoutProfile.UNCONFIGURED, LayoutProfile.forLandscape(1080, 2400))
+        assertEquals(LayoutProfile.UNCONFIGURED, LayoutProfile.forLandscape(800, 480))
+        for ((w, h) in listOf(2688 to 1216, 2560 to 1600, 1920 to 1080, 2400 to 1080)) {
+            val lp = LayoutProfile.forLandscape(w, h)
+            assertEquals(w, lp.referenceWidth)
+            assertEquals(h, lp.referenceHeight)
+            for (pt in listOf(
+                lp.playButton!!,
+                lp.discardButton!!,
+                lp.shopNextRoundButton!!,
+                lp.shopRerollButton!!,
+                lp.menuChallengeButton!!,
+                lp.menuStartButton!!,
+                lp.menuRightArrow!!,
+                lp.menuSettleButton!!,
+                lp.menuSkipButton!!,
+                lp.menuContinuePoint!!,
+                lp.rewardMinusButton!!,
+                lp.rewardPlusButton!!,
+            ) + lp.shopSlots!!.buyButtons) {
+                assertTrue(pt.x in 0 until w && pt.y in 0 until h, "Point out of bounds for ${w}x${h}: $pt")
+            }
+            for (r in listOf(lp.myScoreRect!!, lp.oppScoreRect!!, lp.moneyRect!!, lp.rewardCountRect!!)) {
+                assertTrue(r.left in 0 until r.right && r.right <= w && r.top in 0 until r.bottom && r.bottom <= h, "Rect invalid for ${w}x${h}: $r")
+            }
+        }
+    }
+
+    @Test
+    fun traditionalCompletedLabelAndDefeatRewardExitFallback() {
+        assertFalse(CampaignEngine.isCharacterCleared("已完成2/3"))
+        assertTrue(CampaignEngine.isCharacterCleared("已完成3/3"))
+        assertTrue(CampaignEngine.isCharacterCleared("已完成8/8"))
+
+        val tablet = LayoutProfile.forLandscape(2560, 1600)
+        // Case A: Traditional Chinese defeat reward page (11/18, cost 55, stamina 57/300) claims 11/18.
+        run {
+            val store = FakeStore()
+            val input = RecordingInput()
+            val frames = ArrayDeque(
+                listOf(
+                    listOf(
+                        OcrLine("57/300", 2313, 82),
+                        OcrLine("競祕失敗", 1280, 315),
+                        OcrLine("11/18", 1280, 912),
+                        OcrLine("消耗：55", 1861, 1401),
+                        OcrLine("退出", 722, 1486),
+                        OcrLine("重新挑戰", 1305, 1487),
+                        OcrLine("領取獎勵", 1860, 1486),
+                    ),
+                    listOf(
+                        OcrLine("3/300", 2318, 82),
+                        OcrLine("退出", 856, 1487),
+                        OcrLine("重新挑戰", 1703, 1487),
+                    ),
+                ),
+            )
+            val ocr = io.github.silverpalace.auto.core.flow.NormalizingScreenOcrPort(FakeOcr(frames))
+            val pilot = PilotEngine(tablet, ocr, unusedHand, input, store, noStop, FakeClock(), RecordingLogger())
+            CampaignEngine(tablet, ocr, pilot, input, store, noStop, FakeClock(), RecordingLogger(), RunConfig(claimRewards = true, oneRun = true)).run()
+            assertEquals(listOf(Point(1860, 1486)), input.taps)
+        }
+        // Case B: Win reward screen exposing 退出 instead of 跳过 still skips cleanly when claimRewards=false.
+        run {
+            val store = FakeStore()
+            val input = RecordingInput()
+            val frames = ArrayDeque(
+                listOf(
+                    listOf(
+                        OcrLine("竞秘成功", 1280, 315),
+                        OcrLine("57/300", 2313, 82),
+                        OcrLine("退出", 722, 1486),
+                        OcrLine("重新挑战", 1305, 1487),
+                        OcrLine("领取奖励", 1860, 1486),
+                    ),
+                ),
+            )
+            val ocr = FakeOcr(frames)
+            val pilot = PilotEngine(tablet, ocr, unusedHand, input, store, noStop, FakeClock(), RecordingLogger())
+            CampaignEngine(tablet, ocr, pilot, input, store, noStop, FakeClock(), RecordingLogger(), RunConfig(claimRewards = false, oneRun = true)).run()
+            assertEquals(listOf(Point(722, 1486)), input.taps)
+        }
+    }
+
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 }

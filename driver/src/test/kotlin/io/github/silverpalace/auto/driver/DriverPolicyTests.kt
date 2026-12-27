@@ -4,9 +4,11 @@ import android.content.pm.PackageInstaller
 import io.github.silverpalace.auto.driver.a11y.HealAction
 import io.github.silverpalace.auto.driver.a11y.HealScheduler
 import io.github.silverpalace.auto.driver.keepalive.DeviceSettingsNavigator
+import io.github.silverpalace.auto.driver.keepalive.RunnerForegroundService
 import io.github.silverpalace.auto.driver.keepalive.ThermalThrottleGuard
 import io.github.silverpalace.auto.driver.ocr.PpOcrV6Engine
 import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
+import io.github.silverpalace.auto.vision.RgbImage
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -172,6 +174,20 @@ class DriverPolicyTests {
     fun ppOcrUnclipPaddingMatchesDbNetFormula() {
         assertEquals(10, PpOcrV6Engine.unclipPadding(80, 14))
         assertEquals(2, PpOcrV6Engine.unclipPadding(2, 2))
+    }
+
+    @Test
+    fun selectProfilesAutoAdaptsLandscapeAndRejectsPortrait() {
+        assertFalse(RunnerForegroundService.selectProfiles(null).second.calibrated)
+        assertFalse(RunnerForegroundService.selectProfiles(RgbImage(1600, 2560, IntArray(0))).second.calibrated)
+        for ((w, h) in listOf(2688 to 1216, 2560 to 1600, 2400 to 1080)) {
+            val (lp, geo) = RunnerForegroundService.selectProfiles(RgbImage(w, h, IntArray(0)))
+            assertEquals(w, lp.referenceWidth)
+            assertEquals(h, lp.referenceHeight)
+            assertTrue(geo.calibrated)
+            assertEquals(w, geo.frameWidth)
+            assertEquals(h, geo.frameHeight)
+        }
     }
 
     private fun sha256Hex(bytes: ByteArray): String =

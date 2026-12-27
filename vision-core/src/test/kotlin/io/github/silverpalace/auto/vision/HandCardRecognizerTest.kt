@@ -331,4 +331,70 @@ class HandCardRecognizerTest {
         assertEquals(full, result)
         assertEquals(4, idx)
     }
+
+    @Test
+    fun universalLandscapeGeometryAndTemplateScalingInvariants() {
+        assertFalse(HandGeometryProfile.forLandscape(1080, 2400).calibrated)
+        assertFalse(HandGeometryProfile.forLandscape(800, 480).calibrated)
+        for ((w, h) in listOf(
+            1280 to 720,
+            1920 to 1080,
+            2340 to 1080,
+            2400 to 1080,
+            2688 to 1216,
+            2560 to 1600,
+            2800 to 1752,
+            3200 to 1440,
+        )) {
+            val geo = HandGeometryProfile.forLandscape(w, h)
+            assertTrue(geo.calibrated, "${w}x${h}")
+            assertEquals(w, geo.frameWidth)
+            assertEquals(h, geo.frameHeight)
+            assertEquals(geo.edgeStripOffsetXEnd - geo.edgeStripOffsetXStart, geo.edgeStripWidth, "edgeW ${w}x${h}")
+            assertEquals(geo.edgeStripOffsetYEnd - geo.edgeStripOffsetYStart, geo.edgeStripHeight, "edgeH ${w}x${h}")
+            assertTrue(geo.resizedCornerWidth >= geo.glyphOffsetX + geo.glyphWidth, "cornerW ${w}x${h}")
+            assertTrue(geo.resizedCornerHeight >= geo.glyphOffsetY + geo.glyphHeight, "cornerH ${w}x${h}")
+            val tpls = MobileRankTemplates.loadFor(geo)
+            assertEquals(Rank.RECOG_ORDER.toSet(), tpls.keys)
+            assertTrue(tpls.values.all { it.isNotEmpty() && it[0].width == geo.glyphWidth && it[0].height == geo.glyphHeight && it[0].isUsable })
+            HandCardRecognizer(geo, tpls)
+        }
+    }
+
+    @Test
+    fun universalForLandscapeMatchesBothRealDevices() {
+        val phoneDir = listOf(File(".inner/screenshots"), File("../.inner/screenshots")).firstOrNull { it.isDirectory }
+        if (phoneDir != null) {
+            val geo = HandGeometryProfile.forLandscape(2688, 1216)
+            val rec = HandCardRecognizer(geo, MobileRankTemplates.loadFor(geo))
+            val flat = File(phoneDir, "05_hand_flat_01.png")
+            val raised = File(phoneDir, "07_hand_raised_multi.png")
+            if (flat.isFile && raised.isFile) {
+                val before = rec.readHand(loadPngAsRgbImage(flat))
+                assertEquals("9M 7F 6R 5F 4S 4F 3R 2F".split(" ").map { Card.parse(it) }, before.map { it.card })
+                assertTrue(before.all { it.rankConf >= 0.80 && it.suitConf >= 0.60 })
+                val afterImg = loadPngAsRgbImage(raised)
+                val after = rec.readHand(afterImg)
+                assertEquals(setOf(2, 3, 4, 5, 6), rec.checkedSelection(afterImg, after, before))
+            }
+        }
+        val tabletDir = listOf(File(".inner/screenshots_tablet"), File("../.inner/screenshots_tablet")).firstOrNull { it.isDirectory }
+        assumeTrue(phoneDir != null || tabletDir != null, "No local real screenshots available")
+        if (tabletDir != null) {
+            val geo = HandGeometryProfile.forLandscape(2560, 1600)
+            val rec = HandCardRecognizer(geo, MobileRankTemplates.loadFor(geo))
+            val flat = File(tabletDir, "03_hand_flat.png")
+            val raisedA = File(tabletDir, "04_hand_raised.png")
+            val raisedB = File(tabletDir, "04b_hand_raised.png")
+            if (flat.isFile && raisedA.isFile && raisedB.isFile) {
+                val before = rec.readHand(loadPngAsRgbImage(flat))
+                assertEquals("AM AM AF JF 9F 9F 8M 5F".split(" ").map { Card.parse(it) }, before.map { it.card })
+                assertTrue(before.all { it.rankConf >= 0.80 && it.suitConf >= 0.60 })
+                val imgA = loadPngAsRgbImage(raisedA)
+                assertEquals(setOf(3, 5, 6), rec.checkedSelection(imgA, rec.readHand(imgA), before))
+                val imgB = loadPngAsRgbImage(raisedB)
+                assertEquals(setOf(1, 2, 3, 5, 6), rec.checkedSelection(imgB, rec.readHand(imgB), before))
+            }
+        }
+    }
 }

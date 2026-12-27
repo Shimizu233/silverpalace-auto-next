@@ -1,6 +1,7 @@
 package io.github.silverpalace.auto.vision
 
 import io.github.silverpalace.auto.core.model.LayoutNotCalibratedException
+import kotlin.math.roundToInt
 
 /**
  * Hand-card tray geometry parameters for [HandCardRecognizer].
@@ -200,5 +201,91 @@ data class HandGeometryProfile(
             whiteTopCheckHeight = 50,
             tightPitchThreshold = 140,
         )
+
+        /**
+         * Universal hand-tray geometry scaled by `s = min(W / 1920, H / 1080)` for any landscape
+         * Android phone or tablet.
+         */
+        fun forLandscape(width: Int, height: Int): HandGeometryProfile {
+            if (width <= height || width < 960 || height < 540) return UNCONFIGURED
+            val s = minOf(width / 1920.0, height / 1080.0)
+            fun px(v: Double): Int = (v * s).roundToInt()
+            val glyphSize = (39.0 * s).roundToInt().coerceAtLeast(24)
+            val glyphOffset = px(5.0).coerceAtLeast(4)
+            val defaultTopY = height - px(310.0)
+            val raisedRowTopY = height - px(352.0)
+            val bandStartY = (height - px(460.0)).coerceAtLeast(0)
+            val bandSearchHeight = minOf(height - bandStartY, px(385.0))
+            val edgeXHalf = px(13.5).coerceAtLeast(8)
+            val edgeY0 = px(69.0)
+            val edgeY1 = px(80.0)
+            val resizedCorner = maxOf(px(50.0), glyphOffset + glyphSize)
+            val raisedCorner = (resizedCorner * 1.125).roundToInt()
+            return HandGeometryProfile(
+                name = "android-${width}x${height}",
+                calibrated = true,
+                frameWidth = width,
+                frameHeight = height,
+                bandStartY = bandStartY,
+                bandSearchHeight = bandSearchHeight,
+                searchLeftX = (width / 2.0 - 670.0 * s).roundToInt().coerceAtLeast(0),
+                searchRightX = (width / 2.0 + 670.0 * s).roundToInt().coerceAtMost(width),
+                whiteThreshold = 215,
+                bodyWhiteThreshold = 200,
+                colWhiteMinPixels = px(64.0).coerceAtLeast(40),
+                cardWidth = px(138.0),
+                spanSlackPx = px(13.0).coerceAtLeast(10),
+                topMarginOffsetXStart = px(48.0),
+                topMarginOffsetXEnd = px(90.0),
+                topMarginRowRatio = 0.8,
+                topMarginRunRows = 4,
+                bodyCheckHeight = px(155.0),
+                bodyCheckOffsetXStart = px(9.0),
+                bodyCheckOffsetXEnd = px(118.0),
+                bodyCheckRatio = 0.5,
+                defaultTopY = defaultTopY,
+                cardCenterOffsetY = px(105.0),
+                glyphOffsetX = glyphOffset,
+                glyphOffsetY = glyphOffset,
+                glyphHeight = glyphSize,
+                glyphWidth = glyphSize,
+                glyphInkThreshold = 110,
+                glyphPadPx = px(4.5).coerceAtLeast(3),
+                suitOffsetX = px(14.0),
+                suitOffsetY = px(61.0),
+                suitWidth = px(88.0),
+                suitHeight = px(102.0),
+                suitMinSaturation = 60,
+                suitMinValue = 50,
+                raisedDeltaPx = px(22.0).coerceAtLeast(14),
+                raisedRowTopY = raisedRowTopY,
+                flatRowMinY = defaultTopY - px(7.0).coerceAtLeast(5),
+                flatRowMaxY = defaultTopY + px(8.0).coerceAtLeast(6),
+                raisedCornerWidth = raisedCorner,
+                raisedCornerHeight = raisedCorner,
+                resizedCornerWidth = resizedCorner,
+                resizedCornerHeight = resizedCorner,
+                raisedCenterShiftX = px(8.0),
+                raisedCenterMaxShiftX = px(13.5),
+                raisedFallbackOffsetY = px(83.0),
+                raisedActionButtonGap = px(106.0),
+                edgeStripOffsetYStart = edgeY0,
+                edgeStripOffsetYEnd = edgeY1,
+                edgeStripOffsetXStart = -edgeXHalf,
+                edgeStripOffsetXEnd = edgeXHalf,
+                edgeStripWidth = edgeXHalf * 2,
+                edgeStripHeight = edgeY1 - edgeY0,
+                stationaryEdgeOffsetYStart = -px(53.0),
+                stationaryEdgeOffsetYEnd = px(40.0),
+                stationaryEdgeOffsetXStart = -edgeXHalf,
+                stationaryEdgeOffsetXEnd = edgeXHalf,
+                whiteTopCheckOffsetX = px(9.0),
+                whiteTopCheckWidth = px(90.0),
+                whiteTopCheckHeight = px(44.0),
+                tightPitchThreshold = px(124.0),
+            )
+        }
+
+        val ANDROID_2560x1600 = forLandscape(2560, 1600)
     }
 }

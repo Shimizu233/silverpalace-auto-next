@@ -52,4 +52,25 @@ object MobileRankTemplates {
         }
         return out
     }
+
+    /** Loads rank templates resized (bilinear + threshold) to match [geometry]'s glyph box. */
+    fun loadFor(geometry: HandGeometryProfile): Map<Rank, List<BinaryGlyph>> {
+        val base = load2688x1216()
+        val dstW = geometry.glyphWidth
+        val dstH = geometry.glyphHeight
+        if (dstW == 44 && dstH == 44) return base
+        return base.mapValues { (_, list) ->
+            list.map { src ->
+                val rgb = IntArray(src.pixels.size) { i ->
+                    val v = src.pixels[i]
+                    RgbImage.packRgb(v, v, v)
+                }
+                val resized = ImageOps.resizeBilinear(RgbImage(src.width, src.height, rgb), dstW, dstH)
+                val binarized = IntArray(dstW * dstH) { i ->
+                    if ((resized.argb[i] and 0xFF) >= 128) 255 else 0
+                }
+                BinaryGlyph(dstW, dstH, binarized)
+            }
+        }
+    }
 }

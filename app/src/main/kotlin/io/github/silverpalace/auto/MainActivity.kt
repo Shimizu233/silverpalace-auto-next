@@ -10,6 +10,8 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -139,10 +141,25 @@ private data class EnvSnapshot(
     val shizuku: ShizukuState,
     val ocrModelStatus: PpOcrV6ModelStore.Status,
     val projectionActive: Boolean,
+    val landscapeWidth: Int,
+    val landscapeHeight: Int,
     val running: Boolean,
     val logs: String,
     val fullLogs: String,
 )
+
+private fun readLandscapeResolution(context: Context): Pair<Int, Int> {
+    val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val b = wm.maximumWindowMetrics.bounds
+        maxOf(b.width(), b.height()) to minOf(b.width(), b.height())
+    } else {
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(dm)
+        maxOf(dm.widthPixels, dm.heightPixels) to minOf(dm.widthPixels, dm.heightPixels)
+    }
+}
 
 private fun readSnapshot(context: Context, shizukuBridge: ShizukuBridge): EnvSnapshot {
     val gameInstalled = GameA11yService.TARGET_PACKAGES.any { pkg ->
@@ -158,6 +175,7 @@ private fun readSnapshot(context: Context, shizukuBridge: ShizukuBridge): EnvSna
     }
     val logs = if (allLines.isEmpty()) "暂无运行日志" else allLines.takeLast(40).joinToString("\n")
     val fullLogs = allLines.joinToString("\n")
+    val (landW, landH) = readLandscapeResolution(context)
     return EnvSnapshot(
         gameInstalled = gameInstalled,
         a11yConnected = GameA11yService.isEnabledInSystem(context),
@@ -167,6 +185,8 @@ private fun readSnapshot(context: Context, shizukuBridge: ShizukuBridge): EnvSna
         shizuku = shizukuBridge.state(),
         ocrModelStatus = ocrModelStatus,
         projectionActive = ScreenProjectionService.isRunning(context),
+        landscapeWidth = landW,
+        landscapeHeight = landH,
         running = running,
         logs = logs,
         fullLogs = fullLogs,
@@ -226,7 +246,7 @@ private fun DashboardScreen(
                     },
                 )
                 StatusRow("屏幕捕获", if (snap.projectionActive) "高速录屏中" else "无障碍截图（免弹窗）")
-                StatusRow("坐标标定", "已标定 2688×1216（nubia NX741J）")
+                StatusRow("坐标适配", "自动适配横屏（当前 ${snap.landscapeWidth}×${snap.landscapeHeight}）")
 
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
