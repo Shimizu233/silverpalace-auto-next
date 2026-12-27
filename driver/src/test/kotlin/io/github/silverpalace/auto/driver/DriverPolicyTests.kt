@@ -179,9 +179,9 @@ class DriverPolicyTests {
     @Test
     fun selectProfilesAutoAdaptsLandscapeAndRejectsPortrait() {
         assertFalse(RunnerForegroundService.selectProfiles(null).second.calibrated)
-        assertFalse(RunnerForegroundService.selectProfiles(RgbImage(1600, 2560, IntArray(0))).second.calibrated)
+        assertFalse(RunnerForegroundService.selectProfiles(RgbImage(1600, 2560, IntArray(1600 * 2560))).second.calibrated)
         for ((w, h) in listOf(2688 to 1216, 2560 to 1600, 2400 to 1080)) {
-            val (lp, geo) = RunnerForegroundService.selectProfiles(RgbImage(w, h, IntArray(0)))
+            val (lp, geo) = RunnerForegroundService.selectProfiles(RgbImage(w, h, IntArray(w * h)))
             assertEquals(w, lp.referenceWidth)
             assertEquals(h, lp.referenceHeight)
             assertTrue(geo.calibrated)
