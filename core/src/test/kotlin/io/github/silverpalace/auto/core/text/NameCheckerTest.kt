@@ -1,5 +1,6 @@
 package io.github.silverpalace.auto.core.text
 
+import io.github.silverpalace.auto.core.engine.ValueShop
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -9,11 +10,7 @@ import org.junit.jupiter.api.Test
 class NameCheckerTest {
     private val checker = NameChecker()
     private val refs = checker.refs
-    private val modeled = (
-        "储君之冠 偶合之冠 首秀 上流阶层 加冕 金月之冠 霜雪之冠 血蔷之冠 长风之冠 奇数至上 偶数至上 安可 穷途之冠 " +
-            "节俭 同谋 双子之冠 双射之冠 孪生之冠 默契之冠 二进之冠 同乐之冠 镜中之冠 血亲之冠 亲与爱 顺与从 流淌之冠 " +
-            "承继之冠 最后一战 饱和集 弃子之冠 互斥集 辐射 同盟 跳跃 苦修 特权 白银生长"
-        ).split(" ").toSet()
+    private val modeled = ValueShop.MODELED
     private val lagers = setOf(
         "孤独拉格", "完美拉格", "四彩拉格", "琥珀拉格", "双料拉格", "同心拉格", "五月拉格", "三花拉格", "烟熏拉格",
     )
@@ -56,7 +53,8 @@ class NameCheckerTest {
 
     @Test
     fun shopEveryModeledCardSwappedToSimilarName() {
-        for (real in modeled) {
+        assertTrue(setOf("好事之徒").containsAll(modeled - refs.keys))
+        for (real in modeled.intersect(refs.keys)) {
             for (other in NameChecker.similar(real, modeled)) {
                 if (other != real) {
                     val got = checker.shopName(other, refs.getValue(real), known).name
@@ -64,6 +62,16 @@ class NameCheckerTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun noReferenceBlocksSaleEvenForExactTitle() {
+        val reduced = NameChecker(refs - "双子之冠")
+        val held = listOf("双射之冠", "双子之冠", "饱和集")
+        for (desc in listOf("", refs.getValue("双射之冠"))) {
+            assertNull(reduced.heldName("双子之冠", desc, held).name)
+        }
+        assertNull(checker.heldName("好事之徒", "恐惧", listOf("好事之徒")).name)
     }
 
     @Test
@@ -79,8 +87,9 @@ class NameCheckerTest {
 
     @Test
     fun heldNameNeverConfusesAnyOtherHeldCard() {
+        assertTrue(setOf("好事之徒").containsAll(modeled - refs.keys))
         val allHeld = modeled.sorted()
-        for (real in allHeld) {
+        for (real in modeled.intersect(refs.keys)) {
             for (other in allHeld) {
                 if (other != real) {
                     assertNotEquals(

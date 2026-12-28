@@ -24,6 +24,13 @@ data class HandLevel(
 )
 
 @Serializable
+data class ShopRefreshState(
+    val round: String,
+    val count: Int = 0,
+    val expected: Int? = null,
+)
+
+@Serializable
 data class GameState(
     val levels: Map<HandType, HandLevel> = emptyMap(),
     val knowers: List<Knower> = emptyList(),
@@ -41,6 +48,7 @@ data class GameState(
     val verifiedTarget: Int? = null,
     val rewardedRound: String? = null,
     val balanceRound: String? = null,
+    val shopRefresh: ShopRefreshState? = null,
     val money: Int? = null,
     val pred: Int = 0,
     val seen: List<Card> = emptyList(),

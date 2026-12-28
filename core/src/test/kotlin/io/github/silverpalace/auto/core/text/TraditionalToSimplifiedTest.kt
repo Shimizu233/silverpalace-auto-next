@@ -63,6 +63,9 @@ class TraditionalToSimplifiedTest {
             "每有1名知情者，這名知情者便獲得+3可信度目前可信度+15" to "每有1名知情者，这名知情者获得+3可信度当前可信度+15",
             "無可領取的競秘獎勵" to "无可领取的竞秘奖励",
             "重新挑戰" to "重新挑战",
+            "穩定結構" to "稳定结构",
+            "眾者之冠" to "众者之冠",
+            "羣像" to "群像",
         )
         for ((trad, simp) in pairs) {
             assertEquals(simp, TraditionalToSimplified.normalize(trad), "Mismatch for $trad")

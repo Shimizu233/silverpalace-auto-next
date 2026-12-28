@@ -116,13 +116,15 @@ open class ValueShop(
 
     fun recFor(item: ShopItem): Knower {
         val desc = item.desc
+        val baseBlue = (if ("恐惧" in desc) 50 else 0) + (if (item.name == "好事之徒") 20 else 0)
         return Knower(
             id = IDS[item.name] ?: "named",
             name = item.name,
             paid = item.price,
             fated = MarketPolicy.saleStatus(desc) == false,
-            blue = if ("恐惧" in desc) 50 else 0,
+            blue = baseBlue,
             red = if ("狡猾" in desc) 10.0 else 0.0,
+            mult = 1.0,
             joy = if ("愉悦" in desc || "怵悦" in desc) 1.5 else 1.0,
         )
     }
@@ -153,7 +155,12 @@ open class ValueShop(
                 }
             }
         }
-        return out
+        return out.filter { cand ->
+            val names = cand.newState.knowerNames
+            if ("辐射" in names && names.any { it in UNUSED_SYNERGY_KNOWERS }) return@filter false
+            if ("群像" in names && names.none { it in FACE_SYNERGY_KNOWERS }) return@filter false
+            true
+        }
     }
 
     fun scoreAction(
@@ -182,7 +189,7 @@ open class ValueShop(
         return (gain - effLam * cost - pen + priority) to gain
     }
 
-    fun choose(shop: List<ShopItem?>, rerolls: Int): ShopDecision {
+    open fun choose(shop: List<ShopItem?>, rerolls: Int): ShopDecision {
         val base = value(st)
         var bestScore = Double.NEGATIVE_INFINITY
         var bestDecision: ShopDecision? = null
@@ -214,11 +221,12 @@ open class ValueShop(
             150, 225, 300, 1500, 2250, 3000, 4000, 6000, 8000, 10000, 15000, 20000, 25000, 37500,
         )
         val CORE: Set<String> = setOf("双射之冠", "饱和集")
+        val EXTRA: Set<String> = "公信之冠 孤行之冠 稳定结构 好事之徒 众者之冠 奇巧之冠 群像".split(" ").toSet()
         val MODELED: Set<String> = (
             "储君之冠 偶合之冠 首秀 上流阶层 加冕 金月之冠 霜雪之冠 血蔷之冠 长风之冠 奇数至上 偶数至上 安可 穷途之冠 " +
                 "节俭 同谋 双子之冠 双射之冠 孪生之冠 默契之冠 二进之冠 同乐之冠 镜中之冠 血亲之冠 亲与爱 顺与从 流淌之冠 " +
                 "承继之冠 最后一战 饱和集 弃子之冠 互斥集 辐射 同盟 跳跃 苦修 特权 白银生长"
-            ).split(" ").toSet()
+            ).split(" ").toSet() + EXTRA
         val IDS: Map<String, String> = mapOf(
             "穷途之冠" to "qiongtu",
             "同盟" to "alliance",
@@ -229,8 +237,13 @@ open class ValueShop(
             "双射之冠" to ("red" to 8.0 * 1.5),
             "饱和集" to ("red" to 4.0 * 1.0),
             "苦修" to ("mult" to 0.3 * 0.5),
+            // Project one two-kicker trigger per future round; never mutate live counters.
+            "孤行之冠" to ("red" to 8.0),
+            "稳定结构" to ("red" to 10.0),
         )
         private val NO_FACE_KNOWERS = setOf("加冕", "上流阶层", "首秀", "安可")
+        private val UNUSED_SYNERGY_KNOWERS = setOf("二进之冠", "孤行之冠", "稳定结构")
+        private val FACE_SYNERGY_KNOWERS = setOf("上流阶层", "首秀", "安可")
 
         private data class ProbeKey(
             val handSize: Int,

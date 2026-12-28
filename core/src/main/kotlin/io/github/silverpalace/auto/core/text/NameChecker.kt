@@ -71,11 +71,7 @@ class NameChecker(refDescriptions: Map<String, String> = loadDefaultRefs()) {
             how = "$t->$name"
         }
         if (name !in refs) {
-            return if (how == "exact") {
-                NameCheckResult(name, "$how, no reference")
-            } else {
-                NameCheckResult(null, "$how, no reference")
-            }
+            return NameCheckResult(null, "$how, no reference")
         }
         val (got, why) = byDescription(desc, held)
         return if (got == name) {

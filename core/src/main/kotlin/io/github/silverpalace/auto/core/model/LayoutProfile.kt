@@ -59,6 +59,7 @@ data class KnowerListLayout(
     val sellDescOffsetYTop: Int,
     val sellDescOffsetYBottom: Int,
     val popupDismissPoint: Point,
+    val countRereadRect: Rect? = null,
 )
 
 /**
@@ -227,6 +228,7 @@ data class LayoutProfile(
                 sellDescOffsetYTop = 75,
                 sellDescOffsetYBottom = 200,
                 popupDismissPoint = Point(1700, 160),
+                countRereadRect = Rect(245, 204, 412, 249),
             ),
         )
 
@@ -334,6 +336,7 @@ data class LayoutProfile(
                 sellDescOffsetYTop = 100,
                 sellDescOffsetYBottom = 260,
                 popupDismissPoint = Point(2300, 200),
+                countRereadRect = Rect(355, 152, 545, 216),
             ),
         )
 
@@ -458,6 +461,12 @@ data class LayoutProfile(
                     sellDescOffsetYTop = px(90.0),
                     sellDescOffsetYBottom = px(235.0),
                     popupDismissPoint = pt(1.0, -340.0, 0.0, 175.0),
+                    countRereadRect = Rect(
+                        (cx - 880.0 * s).roundToInt().coerceAtLeast(0),
+                        (cy - 405.0 * s).roundToInt().coerceAtLeast(0),
+                        (cx - 710.0 * s).roundToInt().coerceAtMost(width),
+                        (cy - 348.0 * s).roundToInt().coerceAtMost(height),
+                    ),
                 ),
             )
         }

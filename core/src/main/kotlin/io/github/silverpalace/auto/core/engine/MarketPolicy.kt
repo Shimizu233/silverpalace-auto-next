@@ -107,6 +107,21 @@ object MarketPolicy {
         return rnd in 1 until total && total - rnd <= 3
     }
 
+    /** Apply refresh growth once, only after the shop charge is verified. */
+    fun recordRefresh(st: GameState): GameState {
+        val grown = st.knowers.map { k ->
+            if (k.name == "好事之徒") {
+                k.copy(
+                    blue = k.blue + 20,
+                    mult = kotlin.math.round((k.mult + 0.1) * 100.0) / 100.0,
+                )
+            } else {
+                k
+            }
+        }
+        return if (grown == st.knowers) st else st.copy(knowers = grown)
+    }
+
     fun saleStatus(desc: String?, fated: Boolean? = null, sellable: Boolean? = null): Boolean? {
         val compact = desc.orEmpty().replace(Regex("\\s+"), "")
         if (fated == true || NO_SALE_REGEX.containsMatchIn(compact)) return false

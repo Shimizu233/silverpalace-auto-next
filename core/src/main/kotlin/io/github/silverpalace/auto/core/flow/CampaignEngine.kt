@@ -500,6 +500,10 @@ class CampaignEngine(
                 logger.log("停止信号触发")
                 return
             } catch (e: PilotAbortException) {
+                if (e.message.orEmpty().startsWith("出售结果未确认")) {
+                    logger.log("STOP ${e.message}")
+                    return
+                }
                 errors++
                 logger.log("出错，重试 $errors ${e.message}")
                 if (errors >= 6) {

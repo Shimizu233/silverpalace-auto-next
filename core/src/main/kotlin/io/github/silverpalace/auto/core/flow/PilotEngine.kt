@@ -17,6 +17,7 @@ import io.github.silverpalace.auto.core.model.RecognizedCard
 import io.github.silverpalace.auto.core.model.Rect
 import io.github.silverpalace.auto.core.model.ShopDecision
 import io.github.silverpalace.auto.core.model.ShopItem
+import io.github.silverpalace.auto.core.model.ShopRefreshState
 import io.github.silverpalace.auto.core.model.ShopSlotLayout
 import io.github.silverpalace.auto.core.text.NameChecker
 import io.github.silverpalace.auto.core.text.TargetGuard
@@ -164,6 +165,33 @@ class PilotEngine(
         return label?.let { it.cy + kl.firstSlotOffsetFromLabelY }
     }
 
+    fun shopCount(lines: List<OcrLine>): MatchResult? {
+        val direct = KNOWER_COUNT_REGEX.find(compactText(lines))
+        if (direct != null) return direct
+        val kl = layout.knowerList ?: return null
+        val zoomRect = kl.countRereadRect ?: return null
+        val hasHeader = lines.any {
+            "知情者" in TraditionalToSimplified.normalize(it.text) &&
+                it.cx < kl.labelMaxX &&
+                it.cy < kl.labelMaxY
+        }
+        if (!hasHeader) return null
+        val zoomed = ocr.readRegion(zoomRect, upscale = 2)
+        return KNOWER_COUNT_STRICT_REGEX.matchEntire(compactText(zoomed))
+    }
+
+    fun handWarning(cards: List<RecognizedCard>, expected: Int?): String {
+        val reason = if (cards.size < 5 || (expected != null && cards.size != expected)) {
+            "手牌张数未确认（识别 ${cards.size}，界面 ${expected ?: "?"}）"
+        } else {
+            val pos = cards.mapIndexedNotNull { idx, c ->
+                if (c.rankConf < 0.8 || c.suitConf < 0.6) (idx + 1).toString() else null
+            }.joinToString("、")
+            "从左数第${pos}张牌未识别清楚"
+        }
+        return "${reason}，未出牌，请等牌面稳定、无遮挡后重试"
+    }
+
     fun knowerPitch(heldCount: Int): Int {
         val kl = layout.requireValue(layout.knowerList, "knowerList")
         return if (heldCount <= 5) kl.pitchUpToFive else kl.pitchAboveFive
@@ -307,8 +335,7 @@ class PilotEngine(
                 if (shown == expected) {
                     click(btn.cx, btn.cy, 1300L)
                     val after = settledBalance(money + shown)
-                    val afterText = compactText(ocr.readFullScreen())
-                    val countMatch = KNOWER_COUNT_REGEX.find(afterText)
+                    val countMatch = shopCount(ocr.readFullScreen())
                     if (after != money + shown || countMatch == null || countMatch.groupValues[1].toInt() != current.knowers.size - 1) {
                         throw PilotAbortException("出售结果未确认，停止")
                     }
@@ -395,7 +422,15 @@ class PilotEngine(
                 clock.sleepMs(800L)
                 return
             }
-            throw PilotAbortException("手牌不确定: 识别=${hand.size}, 界面=$expected")
+            val lowConf = hand.mapIndexedNotNull { idx, c ->
+                if (c.rankConf < 0.8 || c.suitConf < 0.6) {
+                    "(${idx + 1}, r=${"%.2f".format(c.rankConf)}, s=${"%.2f".format(c.suitConf)})"
+                } else {
+                    null
+                }
+            }
+            log("手牌识别 ${hand.size} 界面张数 $expected 低置信位置 $lowConf")
+            throw PilotAbortException(handWarning(hand, expected))
         }
         var st = state.value.copy(unsure = 0)
         if (hand.any { it.selected }) throw PilotAbortException("已选牌，检查状态")
@@ -510,13 +545,32 @@ class PilotEngine(
         clock.sleepMs(if (move.kind == MoveKind.PLAY) 2600L else 1000L)
     }
 
-    private fun runEsShop(state: MutableStateRef, initialLines: List<OcrLine>? = null): Boolean {
+    private fun confirmRefresh(state: MutableStateRef): Int {
+        val grown = MarketPolicy.recordRefresh(state.value)
+        val curRound = grown.curRound.orEmpty()
+        val prev = grown.shopRefresh
+        val nextCount = if (prev != null && prev.round == curRound) prev.count + 1 else 1
+        state.value = grown.copy(shopRefresh = ShopRefreshState(round = curRound, count = nextCount, expected = null))
+        store.save(state.value)
+        return nextCount
+    }
+
+    internal fun runEsShop(
+        state: MutableStateRef,
+        initialLines: List<OcrLine>? = null,
+        policyFactory: (GameState, Int, Int) -> ValueShop = { s, m, r -> ValueShop(s, m, r, ValueShop.TARGETS) },
+    ): Boolean {
         val sl: ShopSlotLayout = layout.requireValue(layout.shopSlots, "shopSlots")
         val rerollBtn = layout.requirePoint(layout.shopRerollButton, "shopRerollButton")
         val rerollTolX = layout.requireValue(layout.shopRerollTolX, "shopRerollTolX")
         val rerollTolY = layout.requireValue(layout.shopRerollTolY, "shopRerollTolY")
-        val rnd = state.value.curRound?.split("/")?.get(0)?.toIntOrNull() ?: return false
-        var rerolls = 0
+        val curRound = state.value.curRound.orEmpty()
+        val rnd = curRound.split("/")[0].toIntOrNull() ?: return false
+        val existingRefresh = state.value.shopRefresh
+        if (existingRefresh == null || existingRefresh.round != curRound) {
+            state.value = state.value.copy(shopRefresh = ShopRefreshState(round = curRound, count = 0, expected = null))
+        }
+        var rerolls = state.value.shopRefresh!!.count
         var pendingLines = initialLines?.takeIf {
             shopReady(it) && KNOWER_COUNT_REGEX.containsMatchIn(compactText(it))
         }
@@ -524,7 +578,7 @@ class PilotEngine(
             checkStop()
             var lines = pendingLines?.also { pendingLines = null } ?: ocr.readFullScreen()
             if (!shopReady(lines)) return false
-            val countMatch = KNOWER_COUNT_REGEX.find(compactText(lines))
+            val countMatch = shopCount(lines)
             if (countMatch == null) {
                 log("知情者数量未确认，跳过交易")
                 return true
@@ -543,8 +597,17 @@ class PilotEngine(
             state.value = st
             store.save(st)
             var money = stableMoney() ?: stableMoney() ?: return false
+            val pendingExpected = state.value.shopRefresh?.expected
+            if (pendingExpected != null) {
+                if (money != pendingExpected) {
+                    log("刷新扣款仍未确认，跳过本轮交易")
+                    return true
+                }
+                rerolls = confirmRefresh(state)
+                st = state.value
+            }
             val items = sl.buyButtons.map { parseShopSlot(lines, it) }
-            val policy = ValueShop(st, money, rnd, ValueShop.TARGETS)
+            val policy = policyFactory(st, money, rnd)
             val decision = policy.choose(items, rerolls)
             log("E_s商店 $money ${items.filterNotNull().map { it.name to it.price }} $decision")
             when (decision) {
@@ -556,13 +619,16 @@ class PilotEngine(
                             abs(it.cy - rerollBtn.y) < rerollTolY
                     }
                     if (!hasReroll) return true
+                    val expected = money - 4 - rerolls
+                    val curRefresh = state.value.shopRefresh ?: ShopRefreshState(curRound, rerolls)
+                    state.value = state.value.copy(shopRefresh = curRefresh.copy(expected = expected))
+                    store.save(state.value)
                     click(rerollBtn, 1550L)
-                    if (stableMoney(freshFirst = true) != money - 4 - rerolls) {
-                        log("更换未确认")
+                    if (stableMoney(freshFirst = true) != expected) {
+                        log("更换未确认，重新核对余额")
                         return false
                     }
-                    growMischiefMaker(state, store)
-                    rerolls++
+                    rerolls = confirmRefresh(state)
                     continue
                 }
                 is ShopDecision.Buy, is ShopDecision.Swap -> {
@@ -709,7 +775,8 @@ class PilotEngine(
                     log("更换未确认 $money $after")
                     return false
                 }
-                growMischiefMaker(state, store)
+                state.value = MarketPolicy.recordRefresh(state.value)
+                store.save(state.value)
                 continue
             }
             return lines.any {
@@ -719,23 +786,6 @@ class PilotEngine(
             }
         }
         return false
-    }
-
-    private fun growMischiefMaker(state: MutableStateRef, store: StateStorePort) {
-        val grown = state.value.knowers.map { k ->
-            if (k.name == "好事之徒") {
-                k.copy(
-                    blue = k.blue + 20,
-                    mult = kotlin.math.round((k.mult + 0.1) * 100.0) / 100.0,
-                )
-            } else {
-                k
-            }
-        }
-        if (grown != state.value.knowers) {
-            state.value = state.value.copy(knowers = grown)
-            store.save(state.value)
-        }
     }
 
     private fun handleShop(state: MutableStateRef, initialLines: List<OcrLine>? = null): Boolean {
@@ -816,6 +866,7 @@ class PilotEngine(
         private val SELL_LABELS = setOf("出售", "卖出")
         private val SELL_PRICE_TEXT = Regex("\\+?(\\d{1,2})")
         private val KNOWER_COUNT_REGEX = Regex("知情者(\\d+)/(\\d+)")
+        private val KNOWER_COUNT_STRICT_REGEX = Regex("知情者([0-9])/([1-9])")
         private val HAND_COUNTER_REGEX = Regex("(\\d{1,2})/(\\d{1,2})")
         private val DISPLAYED_PRICE_REGEX = Regex("[^0-9]{0,2}([1-9]|1[0-8])(?:[|丨]购买)?")
         private val ROUND_BANNER_REGEX = Regex("回合(\\d+/\\d+)")

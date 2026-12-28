@@ -1,5 +1,7 @@
 package io.github.silverpalace.auto.core.flow
 
+import io.github.silverpalace.auto.core.engine.ValueShop
+import io.github.silverpalace.auto.core.model.Card
 import io.github.silverpalace.auto.core.model.CharacterRules
 import io.github.silverpalace.auto.core.model.GameState
 import io.github.silverpalace.auto.core.model.Knower
@@ -9,6 +11,10 @@ import io.github.silverpalace.auto.core.model.OcrLine
 import io.github.silverpalace.auto.core.model.Point
 import io.github.silverpalace.auto.core.model.RecognizedCard
 import io.github.silverpalace.auto.core.model.Rect
+import io.github.silverpalace.auto.core.model.ShopDecision
+import io.github.silverpalace.auto.core.model.ShopRefreshState
+import io.github.silverpalace.auto.core.model.Suit
+import io.github.silverpalace.auto.core.model.Rank
 import io.github.silverpalace.auto.core.text.NameChecker
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -167,10 +173,16 @@ class FlowStateMachineTest {
             OcrLine(name, 548, y + 43),
             OcrLine(descs.getValue(name), 533, y + 95),
         )
-        val frames = ArrayDeque(listOf(shop, popup(469, "加冕"), shop, popup(406, "流淌之冠"), listOf(OcrLine("知情者4/6", 340, 232))))
+        val frames = ArrayDeque(listOf(shop, popup(469, "加冕"), shop, popup(406, "流淌之冠"), listOf(OcrLine("知情者A/6", 340, 232))))
         val input = RecordingInput()
-        val pilot = PilotEngine(pcLayout, FakeOcr(frames, moneyValue = 14), unusedHand, input, FakeStore(stateRef.value), noStop, FakeClock(), RecordingLogger())
+        val ocr = FakeOcr(
+            frames,
+            moneyValue = 14,
+            rereadCallback = { _, _ -> listOf(OcrLine("知情者4/6", 340, 232)) },
+        )
+        val pilot = PilotEngine(pcLayout, ocr, unusedHand, input, FakeStore(stateRef.value), noStop, FakeClock(), RecordingLogger())
         assertTrue(pilot.sellKnower(stateRef, 3, 10, 8))
+        assertEquals(listOf(pcLayout.knowerList!!.countRereadRect!!), ocr.rereadRegions)
         assertEquals(listOf(Point(340, 469), Point(1700, 160), Point(340, 406), Point(511, 406)), input.taps)
         assertEquals(listOf("苦修", "储君之冠", "加冕", "安可"), stateRef.value.knowers.map { it.name })
     }
@@ -625,7 +637,7 @@ class FlowStateMachineTest {
             ) + lp.shopSlots!!.buyButtons) {
                 assertTrue(pt.x in 0 until w && pt.y in 0 until h, "Point out of bounds for ${w}x${h}: $pt")
             }
-            for (r in listOf(lp.myScoreRect!!, lp.oppScoreRect!!, lp.moneyRect!!, lp.rewardCountRect!!)) {
+            for (r in listOf(lp.myScoreRect!!, lp.oppScoreRect!!, lp.moneyRect!!, lp.rewardCountRect!!, lp.knowerList!!.countRereadRect!!)) {
                 assertTrue(r.left in 0 until r.right && r.right <= w && r.top in 0 until r.bottom && r.bottom <= h, "Rect invalid for ${w}x${h}: $r")
             }
         }
@@ -742,13 +754,13 @@ class FlowStateMachineTest {
             val testInput = object : InputPort {
                 override fun tap(x: Int, y: Int, holdMs: Long) {
                     input.tap(x, y, holdMs)
-                    if (x == tablet.menuChallengeButton!!.x && y == tablet.menuChallengeButton!!.y) stopFlag = true
+                    if (x == tablet.menuChallengeButton!!.x && y == tablet.menuChallengeButton.y) stopFlag = true
                 }
             }
             val ocr = FakeOcr(frames)
             val pilot = PilotEngine(tablet, ocr, unusedHand, testInput, FakeStore(), stop, FakeClock(), logger)
             CampaignEngine(tablet, ocr, pilot, testInput, FakeStore(), stop, FakeClock(), logger, RunConfig()).run()
-            assertEquals(listOf(tablet.menuRightArrow, tablet.menuRightArrow, tablet.menuChallengeButton!!), input.taps)
+            assertEquals(listOf(tablet.menuRightArrow, tablet.menuRightArrow, tablet.menuChallengeButton), input.taps)
         }
         // Case B: two consecutive unchanged signatures stop cleanly.
         run {
@@ -932,6 +944,172 @@ class FlowStateMachineTest {
             assertTrue(logger.lines.any { "取消补充，不购买" in it })
             assertTrue(logger.lines.any { "循环结束" in it })
         }
+    }
+
+    @Test
+    fun shopCountEnlargesAmbiguousLabel() {
+        val ambiguous = listOf(OcrLine("知情者S/6", 325, 232))
+        val ocrOk = FakeOcr(rereadCallback = { _, _ -> listOf(OcrLine("知情者5/6", 325, 232)) })
+        val pilotOk = PilotEngine(pcLayout, ocrOk, unusedHand, RecordingInput(), FakeStore(), noStop, FakeClock(), RecordingLogger())
+        val m = pilotOk.shopCount(ambiguous)
+        assertNotNull(m)
+        assertEquals(listOf("5", "6"), m!!.groupValues.drop(1))
+        assertEquals(listOf(pcLayout.knowerList!!.countRereadRect!!), ocrOk.rereadRegions)
+
+        val ocrStillBad = FakeOcr(rereadCallback = { _, _ -> ambiguous })
+        val pilotBad = PilotEngine(pcLayout, ocrStillBad, unusedHand, RecordingInput(), FakeStore(), noStop, FakeClock(), RecordingLogger())
+        assertNull(pilotBad.shopCount(ambiguous))
+    }
+
+    @Test
+    fun expandedShopNamesParseCleanly() {
+        assertEquals(7, ValueShop.EXTRA.size)
+        val slot0 = pcLayout.shopSlots!!.buyButtons[0]
+        val pilot = PilotEngine(pcLayout, FakeOcr(shopPriceValue = 6), unusedHand, RecordingInput(), FakeStore(), noStop, FakeClock(), RecordingLogger())
+        for (name in ValueShop.EXTRA) {
+            val lines = listOf(
+                OcrLine(name, slot0.x - 211, slot0.y - 167),
+                OcrLine(refs[name] ?: "普通", slot0.x - 120, slot0.y - 100),
+            )
+            val parsed = pilot.parseShopSlot(lines, slot0)
+            assertEquals(name, parsed?.name, "Failed to parse $name")
+        }
+    }
+
+    @Test
+    fun refreshGrowthOnlyAfterConfirmedCharge() {
+        val lines = listOf(
+            OcrLine("桌边服务", 340, 250),
+            OcrLine("知情者1/6", 320, 230),
+            OcrLine("下一回合", 1203, 967),
+            OcrLine("更换", 748, 967),
+        )
+        for (balance in listOf<Int?>(26, null, 30, 25)) {
+            val seq = ArrayDeque(listOf<Int?>(30, 30, balance, balance, balance, balance))
+            val ocr = object : ScreenOcrPort {
+                override fun readFullScreen(): List<OcrLine> = lines
+                override fun readRegion(region: Rect, upscale: Int): List<OcrLine> = emptyList()
+                override fun readNumber(region: Rect, freshFrame: Boolean): Int? = null
+                override fun readMoney(freshFrame: Boolean): Int? = seq.removeFirst()
+                override fun readShopPrice(slotCenter: Point): Int? = null
+                override fun readSellPrice(sellBtnCenter: Point): Int? = null
+            }
+            val k = Knower(name = "好事之徒", paid = 5, blue = 70, mult = 1.0)
+            val st = GameState(knowers = listOf(k), curRound = "3/14", slots = 6)
+            val stateRef = PilotEngine.MutableStateRef(st)
+            var callIdx = 0
+            val pilot = PilotEngine(pcLayout, ocr, unusedHand, RecordingInput(), FakeStore(st), noStop, FakeClock(), RecordingLogger())
+            val ok = pilot.runEsShop(stateRef) { s, m, r ->
+                object : ValueShop(s, m, r, ValueShop.TARGETS) {
+                    override fun choose(shop: List<io.github.silverpalace.auto.core.model.ShopItem?>, rerolls: Int): ShopDecision =
+                        if (callIdx++ == 0) ShopDecision.Reroll else ShopDecision.Leave
+                }
+            }
+            assertEquals(balance == 26, ok, "balance=$balance")
+            val updated = stateRef.value.knowers[0]
+            assertEquals(if (balance == 26) 90 else 70, updated.blue, "balance=$balance")
+            assertEquals(if (balance == 26) 1.1 else 1.0, updated.mult, "balance=$balance")
+        }
+    }
+
+    @Test
+    fun rerollResumeDoesNotPayAgain() {
+        val lines = listOf(
+            OcrLine("桌边服务", 340, 250),
+            OcrLine("知情者1/6", 320, 230),
+            OcrLine("下一回合", 1203, 967),
+            OcrLine("更换", 748, 967),
+        )
+        for (after in listOf(55, 60, 49)) {
+            val seq = ArrayDeque(listOf<Int?>(60, 60, null, null, after, after))
+            val ocr = object : ScreenOcrPort {
+                override fun readFullScreen(): List<OcrLine> = lines
+                override fun readRegion(region: Rect, upscale: Int): List<OcrLine> = emptyList()
+                override fun readNumber(region: Rect, freshFrame: Boolean): Int? = null
+                override fun readMoney(freshFrame: Boolean): Int? = seq.removeFirst()
+                override fun readShopPrice(slotCenter: Point): Int? = null
+                override fun readSellPrice(sellBtnCenter: Point): Int? = null
+            }
+            val input = RecordingInput()
+            val k = Knower(name = "好事之徒", blue = 20, mult = 1.0)
+            val st = GameState(
+                knowers = listOf(k),
+                curRound = "12/14",
+                slots = 6,
+                shopRefresh = ShopRefreshState(round = "12/14", count = 1),
+            )
+            val stateRef = PilotEngine.MutableStateRef(st)
+            var seenRerolls = -1
+            var callIdx = 0
+            val pilot = PilotEngine(pcLayout, ocr, unusedHand, input, FakeStore(st), noStop, FakeClock(), RecordingLogger())
+            val factory: (GameState, Int, Int) -> ValueShop = { s, m, r ->
+                object : ValueShop(s, m, r, ValueShop.TARGETS) {
+                    override fun choose(shop: List<io.github.silverpalace.auto.core.model.ShopItem?>, rerolls: Int): ShopDecision {
+                        seenRerolls = rerolls
+                        return if (callIdx++ == 0) ShopDecision.Reroll else ShopDecision.Leave
+                    }
+                }
+            }
+            assertFalse(pilot.runEsShop(stateRef, policyFactory = factory), "after=$after first")
+            assertTrue(pilot.runEsShop(stateRef, policyFactory = factory), "after=$after second")
+            assertEquals(1, input.taps.size, "after=$after should only tap reroll once")
+            assertEquals(if (after == 55) 2 else 1, seenRerolls, "after=$after")
+            assertEquals(if (after == 55) 40 else 20, stateRef.value.knowers[0].blue, "after=$after")
+        }
+    }
+
+    @Test
+    fun campaignStopsImmediatelyOnUnconfirmedSale() {
+        val shop = listOf(OcrLine("桌边服务", 300, 150), OcrLine("知情者1/6", 340, 232), OcrLine("下一回合", 1203, 967))
+        val abortOcr = object : ScreenOcrPort {
+            var calls = 0
+            override fun readFullScreen(): List<OcrLine> {
+                calls++
+                return shop
+            }
+            override fun readRegion(region: Rect, upscale: Int): List<OcrLine> = emptyList()
+            override fun readNumber(region: Rect, freshFrame: Boolean): Int? = null
+            override fun readMoney(freshFrame: Boolean): Int? = 20
+            override fun readShopPrice(slotCenter: Point): Int? = 5
+            override fun readSellPrice(sellBtnCenter: Point): Int? = 2
+        }
+        val logger = RecordingLogger()
+        val store = FakeStore(
+            GameState(
+                curRound = "10/14",
+                slots = 1,
+                knowers = listOf(Knower(name = "安可", paid = 4, fated = false)),
+            ),
+        )
+        val pilot = PilotEngine(pcLayout, abortOcr, unusedHand, RecordingInput(), store, noStop, FakeClock(), logger)
+        val testCampaign = CampaignEngine(
+            pcLayout,
+            object : ScreenOcrPort by abortOcr {
+                override fun readFullScreen(): List<OcrLine> {
+                    throw PilotAbortException("出售结果未确认，停止")
+                }
+            },
+            pilot,
+            RecordingInput(),
+            store,
+            noStop,
+            FakeClock(),
+            logger,
+        )
+        testCampaign.run()
+        assertEquals(1, logger.lines.count { "STOP 出售结果未确认，停止" in it })
+        assertTrue(logger.lines.none { "出错，重试" in it })
+    }
+
+    @Test
+    fun handWarningReportsLowConfidencePositionsAndCountMismatch() {
+        val pilot = PilotEngine(pcLayout, FakeOcr(), unusedHand, RecordingInput(), FakeStore(), noStop, FakeClock(), RecordingLogger())
+        val goodCard = RecognizedCard(Card(Rank.ACE, Suit.MOON), 0.95, 0.95, 100, 100, false)
+        val badCard = RecognizedCard(Card(Rank.FOUR, Suit.ROSE), 0.55, 0.95, 200, 100, false)
+        val countMsg = pilot.handWarning(listOf(goodCard, goodCard, goodCard, goodCard), 8)
+        assertTrue("手牌张数未确认" in countMsg && "识别 4，界面 8" in countMsg)
+        val posMsg = pilot.handWarning(listOf(goodCard, badCard, goodCard, goodCard, badCard), 5)
+        assertTrue("从左数第2、5张牌未识别清楚" in posMsg)
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)

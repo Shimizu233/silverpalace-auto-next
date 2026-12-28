@@ -166,4 +166,43 @@ class PlannerAndEsTest {
         val fatedSt = st.copy(knowers = listOf(st.knowers[0].copy(fated = true)))
         assertEquals(ShopDecision.Leave, ValueShop(fatedSt, 9, 3, ValueShop.TARGETS).choose(shop, 0))
     }
+
+    @Test
+    fun expandedShopExtraKnowersGrowthAndSwapGuards() {
+        assertEquals(7, ValueShop.EXTRA.size)
+        assertTrue(ValueShop.EXTRA.all { it in ValueShop.MODELED })
+
+        fun policy(names: List<String>, slots: Int = 5): ValueShop {
+            val ks = names.map { Knower(id = "named", name = it, paid = 5, fated = false) }
+            return ValueShop(GameState(knowers = ks, slots = slots, levels = emptyMap()), 10, 3, ValueShop.TARGETS)
+        }
+
+        fun actions(names: List<String>, item: String, slots: Int = 5) =
+            policy(names, slots).candidates(listOf(ShopItem(item, 6)))
+
+        val p = policy(listOf("孤行之冠", "稳定结构"))
+        assertEquals(listOf(16.0, 20.0), p.project(p.st, 2).knowers.map { it.red })
+        assertEquals(0.0, p.st.knowers[0].red)
+
+        assertTrue(actions(emptyList(), "群像").isEmpty())
+        assertTrue(actions(listOf("首秀"), "群像").isNotEmpty())
+        assertTrue(actions(listOf("首秀"), "群像", slots = 1).isEmpty())
+
+        for (n in listOf("孤行之冠", "稳定结构", "二进之冠")) {
+            assertTrue(actions(listOf(n), "辐射").isEmpty())
+            assertTrue(actions(listOf("辐射"), n).isEmpty())
+            assertTrue(actions(listOf(n), "辐射", slots = 1).isNotEmpty())
+        }
+        for (k in p.st.knowers) {
+            assertEquals(2, ValueShop.refund(k))
+            assertNull(ValueShop.refund(k.copy(fated = true)))
+        }
+
+        val mischief = ValueShop(GameState(), 30, 3, ValueShop.TARGETS).recFor(ShopItem("好事之徒", 5, "恐惧"))
+        assertEquals(70, mischief.blue)
+        assertEquals(1.0, mischief.mult)
+        val refreshed = MarketPolicy.recordRefresh(GameState(knowers = listOf(mischief)))
+        assertEquals(90, refreshed.knowers[0].blue)
+        assertEquals(1.1, refreshed.knowers[0].mult)
+    }
 }
