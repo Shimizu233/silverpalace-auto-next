@@ -247,13 +247,19 @@ class PilotEngine(
     fun saleButton(pop: List<OcrLine>, y: Int, name: String, held: List<String>): OcrLine? {
         val kl = layout.requireValue(layout.knowerList, "knowerList")
         val allText = pop.joinToString("") { TraditionalToSimplified.normalize(it.text).replace(" ", "") }
-        if (MarketPolicy.saleStatus(allText) == false) return null
+        if (MarketPolicy.saleStatus(allText) == false) {
+            log("出售跳过 $name 槽位不可出售(宿命)")
+            return null
+        }
         val buttons = pop.filter {
             abs(it.cx - kl.sellBtnExpectedX) < kl.sellBtnTolX &&
                 abs(it.cy - y) <= kl.sellBtnTolY &&
                 TraditionalToSimplified.normalize(it.text).trim() in SELL_LABELS
         }
-        if (buttons.size != 1) return null
+        if (buttons.size != 1) {
+            log("出售跳过 $name 未定位出售按钮 y=$y 候选=${pop.take(6).map { "${it.text}@(${it.cx},${it.cy})" }}")
+            return null
+        }
         val btn = buttons[0]
         val titles = pop.filter {
             abs(it.cx - kl.sellTitleExpectedX) < kl.sellTitleTolX &&

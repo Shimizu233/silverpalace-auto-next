@@ -422,7 +422,6 @@ class RunnerForegroundService : Service() {
                 appendLog("运行中止: ${e::class.simpleName}: ${e.message}")
             } finally {
                 clearStopFlag(this)
-                ScreenProjectionService.stopIfRunning(this)
                 ocrEngine?.close()
                 ocrEngine = null
                 runningFlag.set(false)

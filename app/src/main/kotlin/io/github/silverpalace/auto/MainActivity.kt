@@ -71,8 +71,6 @@ class MainActivity : ComponentActivity() {
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        val cfg = pendingStartConfig
-        pendingStartConfig = null
         val data = result.data
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             val intent = Intent(this, ScreenProjectionService::class.java).apply {
@@ -81,40 +79,23 @@ class MainActivity : ComponentActivity() {
                 putExtra(ScreenProjectionService.EXTRA_RESULT_DATA, data)
             }
             ContextCompat.startForegroundService(this, intent)
-            if (cfg != null) {
-                launchRunnerAndGame(cfg, expectProjection = true, projectionDenied = false)
-            }
-        } else if (cfg != null) {
+            Toast.makeText(this, "录屏已授权", Toast.LENGTH_SHORT).show()
+        } else {
             Toast.makeText(
                 this,
-                "未授予录屏权限，已降级为无障碍兜底截屏（较慢，建议重开并允许录屏）",
+                "未授予录屏权限，启动时将降级为无障碍兜底截屏",
                 Toast.LENGTH_LONG,
             ).show()
-            launchRunnerAndGame(cfg, expectProjection = false, projectionDenied = true)
         }
         refreshTick.value++
     }
 
-    internal fun startAutomation(config: StartLaunchConfig) {
-        if (ScreenProjectionService.isRunning(this)) {
-            launchRunnerAndGame(config, expectProjection = true, projectionDenied = false)
-        } else {
-            pendingStartConfig = config
-            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projectionLauncher.launch(mgr.createScreenCaptureIntent())
-        }
+    fun requestScreenProjection() {
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionLauncher.launch(mgr.createScreenCaptureIntent())
     }
 
-    internal fun stopAutomation() {
-        pendingStartConfig = null
-        RunnerForegroundService.writeStopFlag(this)
-        runCatching {
-            startService(
-                Intent(this, RunnerForegroundService::class.java).apply {
-                    action = RunnerForegroundService.ACTION_STOP
-                },
-            )
-        }
+    fun stopScreenProjection() {
         runCatching {
             startService(
                 Intent(this, ScreenProjectionService::class.java).apply {
@@ -122,33 +103,6 @@ class MainActivity : ComponentActivity() {
                 },
             )
         }
-        refreshTick.value++
-    }
-
-    private fun launchRunnerAndGame(
-        config: StartLaunchConfig,
-        expectProjection: Boolean,
-        projectionDenied: Boolean,
-    ) {
-        RunnerForegroundService.clearStopFlag(this)
-        val intent = Intent(this, RunnerForegroundService::class.java).apply {
-            action = RunnerForegroundService.ACTION_START
-            putExtra(RunnerForegroundService.EXTRA_ENHANCED, config.enhanced)
-            putExtra(RunnerForegroundService.EXTRA_VERIFY_SELECTION, config.verifySelection)
-            putExtra(RunnerForegroundService.EXTRA_CLAIM_REWARDS, config.claimRewards)
-            putExtra(RunnerForegroundService.EXTRA_ONE_CHARACTER, config.oneCharacter)
-            putExtra(RunnerForegroundService.EXTRA_LOOP_UNTIL_STAMINA_EMPTY, config.loopUntilStaminaEmpty)
-            putExtra(RunnerForegroundService.EXTRA_KURATI_FLUSH, config.kuratiFlush)
-            putExtra(RunnerForegroundService.EXTRA_EXPECT_PROJECTION, expectProjection)
-            putExtra(RunnerForegroundService.EXTRA_PROJECTION_DENIED, projectionDenied)
-        }
-        ContextCompat.startForegroundService(this, intent)
-        GameA11yService.TARGET_PACKAGES
-            .firstNotNullOfOrNull { pkg -> packageManager.getLaunchIntentForPackage(pkg) }
-            ?.let { launchIntent ->
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { startActivity(launchIntent) }
-            }
         refreshTick.value++
     }
 
@@ -186,20 +140,7 @@ class MainActivity : ComponentActivity() {
         shizukuBridge.disconnect()
         super.onDestroy()
     }
-
-    internal companion object {
-        var pendingStartConfig: StartLaunchConfig? = null
-    }
 }
-
-internal data class StartLaunchConfig(
-    val enhanced: Boolean,
-    val verifySelection: Boolean,
-    val claimRewards: Boolean,
-    val oneCharacter: Boolean,
-    val loopUntilStaminaEmpty: Boolean,
-    val kuratiFlush: Boolean,
-)
 
 private data class EnvSnapshot(
     val gameInstalled: Boolean,
@@ -315,7 +256,7 @@ private fun DashboardScreen(
                         PpOcrV6ModelStore.Status.MISSING -> "未放置"
                     },
                 )
-                StatusRow("屏幕捕获", if (snap.projectionActive) "录屏已就绪" else "启动时自动申请（无障碍兜底）")
+                StatusRow("录屏权限", if (snap.projectionActive) "已授权（默认截屏）" else "未授权（将降级无障碍兜底）")
                 StatusRow("坐标适配", "自动适配横屏（当前 ${snap.landscapeWidth}×${snap.landscapeHeight}）")
 
                 Spacer(Modifier.height(6.dp))
@@ -331,6 +272,15 @@ private fun DashboardScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        if (snap.projectionActive) {
+                            activity.stopScreenProjection()
+                        } else {
+                            activity.requestScreenProjection()
+                        }
+                    }) {
+                        Text(if (snap.projectionActive) "关闭录屏" else "授权录屏")
+                    }
                     OutlinedButton(onClick = {
                         if (!snap.shizuku.granted && snap.shizuku.running) {
                             shizukuBridge.requestPermission()
@@ -413,16 +363,34 @@ private fun DashboardScreen(
                                 }
                                 return@Button
                             }
-                            activity.startAutomation(
-                                StartLaunchConfig(
-                                    enhanced = enhanced,
-                                    verifySelection = verifySelection,
-                                    claimRewards = claimRewards,
-                                    oneCharacter = oneCharacter,
-                                    loopUntilStaminaEmpty = loopUntilStaminaEmpty,
-                                    kuratiFlush = kuratiFlush,
-                                ),
-                            )
+                            val projReady = ScreenProjectionService.isRunning(activity)
+                            if (!projReady) {
+                                Toast.makeText(
+                                    activity,
+                                    "未授权录屏，已降级为无障碍兜底截屏（建议先点「授权录屏」）",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                            RunnerForegroundService.clearStopFlag(activity)
+                            val intent = Intent(activity, RunnerForegroundService::class.java).apply {
+                                action = RunnerForegroundService.ACTION_START
+                                putExtra(RunnerForegroundService.EXTRA_ENHANCED, enhanced)
+                                putExtra(RunnerForegroundService.EXTRA_VERIFY_SELECTION, verifySelection)
+                                putExtra(RunnerForegroundService.EXTRA_CLAIM_REWARDS, claimRewards)
+                                putExtra(RunnerForegroundService.EXTRA_ONE_CHARACTER, oneCharacter)
+                                putExtra(RunnerForegroundService.EXTRA_LOOP_UNTIL_STAMINA_EMPTY, loopUntilStaminaEmpty)
+                                putExtra(RunnerForegroundService.EXTRA_KURATI_FLUSH, kuratiFlush)
+                                putExtra(RunnerForegroundService.EXTRA_EXPECT_PROJECTION, projReady)
+                                putExtra(RunnerForegroundService.EXTRA_PROJECTION_DENIED, !projReady)
+                            }
+                            ContextCompat.startForegroundService(activity, intent)
+                            GameA11yService.TARGET_PACKAGES
+                                .firstNotNullOfOrNull { pkg -> activity.packageManager.getLaunchIntentForPackage(pkg) }
+                                ?.let { launchIntent ->
+                                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    runCatching { activity.startActivity(launchIntent) }
+                                }
+                            onRefresh()
                         },
                         modifier = Modifier.weight(1f),
                     ) {
@@ -430,7 +398,14 @@ private fun DashboardScreen(
                     }
                     Button(
                         onClick = {
-                            activity.stopAutomation()
+                            RunnerForegroundService.writeStopFlag(activity)
+                            runCatching {
+                                activity.startService(
+                                    Intent(activity, RunnerForegroundService::class.java).apply {
+                                        action = RunnerForegroundService.ACTION_STOP
+                                    },
+                                )
+                            }
                             onRefresh()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),

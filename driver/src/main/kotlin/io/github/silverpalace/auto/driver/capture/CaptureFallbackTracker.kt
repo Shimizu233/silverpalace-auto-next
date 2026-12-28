@@ -61,11 +61,11 @@ class CaptureFallbackTracker(
     companion object {
         fun troubleshootingMessage(reason: CaptureFallbackReason): String = when (reason) {
             CaptureFallbackReason.PERMISSION_DENIED ->
-                "⚠ 未授予录屏权限，已降级为无障碍兜底截屏（限速约 1 秒/帧）。排障：停止后重新点「启动红藤秘弈」，在系统弹窗中允许录屏（选整个屏幕或白银之城均可）"
+                "⚠ 未授权录屏，已降级为无障碍兜底截屏（限速约 1 秒/帧）。排障：请返回主页点击「授权录屏」并允许录制屏幕（选整个屏幕或白银之城均可）"
             CaptureFallbackReason.PROJECTION_STOPPED ->
-                "⚠ 录屏通道已中断，已切换无障碍兜底截屏（约 1 秒/帧）。排障：请检查是否误关了系统录屏或被系统杀后台，建议开启「电池豁免」后停止重开"
+                "⚠ 录屏通道已中断，已切换无障碍兜底截屏（约 1 秒/帧）。排障：请检查是否误关系统录屏或被系统杀后台，建议开启「电池豁免」后返回主页重新点击「授权录屏」"
             CaptureFallbackReason.NO_PROJECTION_FRAMES ->
-                "⚠ 录屏持续无画面，已切换无障碍兜底截屏（约 1 秒/帧）。排障：若刚才选了「共享单个应用」，请确认选的是《白银之城》；建议停止后重开并直接选择「整个屏幕」"
+                "⚠ 录屏持续无画面，已切换无障碍兜底截屏（约 1 秒/帧）。排障：若刚才选了「共享单个应用」，请确认选的是《白银之城》；建议返回主页关闭后重新点击「授权录屏」并选择「整个屏幕」"
         }
     }
 }
