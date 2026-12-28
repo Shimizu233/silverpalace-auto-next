@@ -10,11 +10,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import io.github.silverpalace.auto.core.flow.CampaignEngine
 import io.github.silverpalace.auto.core.flow.ClockAndSleep
 import io.github.silverpalace.auto.core.flow.HandReaderPort
@@ -38,6 +41,8 @@ import io.github.silverpalace.auto.core.model.RecognizedCard
 import io.github.silverpalace.auto.core.model.Rect
 import io.github.silverpalace.auto.driver.a11y.AccessibilityAutoHealer
 import io.github.silverpalace.auto.driver.a11y.GameA11yService
+import io.github.silverpalace.auto.driver.capture.CaptureFallbackReason
+import io.github.silverpalace.auto.driver.capture.CaptureFallbackTracker
 import io.github.silverpalace.auto.driver.capture.ScreenProjectionService
 import io.github.silverpalace.auto.driver.capture.toRgbImage
 import io.github.silverpalace.auto.driver.ocr.PpOcrV6Engine
@@ -107,7 +112,9 @@ class RunnerForegroundService : Service() {
                     loopUntilStaminaEmpty = intent.getBooleanExtra(EXTRA_LOOP_UNTIL_STAMINA_EMPTY, false),
                     kuratiFlush = intent.getBooleanExtra(EXTRA_KURATI_FLUSH, false),
                 )
-                startCampaign(config)
+                val expectProjection = intent.getBooleanExtra(EXTRA_EXPECT_PROJECTION, false)
+                val projectionDenied = intent.getBooleanExtra(EXTRA_PROJECTION_DENIED, false)
+                startCampaign(config, expectProjection, projectionDenied)
             }
         }
         return START_NOT_STICKY
@@ -141,7 +148,11 @@ class RunnerForegroundService : Service() {
         }
     }
 
-    private fun startCampaign(config: RunConfig) {
+    private fun startCampaign(
+        config: RunConfig,
+        expectProjection: Boolean = false,
+        projectionDenied: Boolean = false,
+    ) {
         if (!runningFlag.compareAndSet(false, true)) {
             appendLog("任务已在运行中")
             return
@@ -153,6 +164,19 @@ class RunnerForegroundService : Service() {
         startRunnerForeground("红藤秘弈运行中")
 
         worker.execute {
+            val fallbackTracker = CaptureFallbackTracker(initialPermissionDenied = projectionDenied)
+            var inGameLoop = false
+            fun notifyFallback(reason: CaptureFallbackReason) {
+                val msg = CaptureFallbackTracker.troubleshootingMessage(reason)
+                appendLog(msg)
+                startRunnerForeground("降级无障碍兜底中（查看日志排障）")
+                GameA11yService.instance?.overlay?.updateStatus("⚠无障碍兜底(较慢)")
+                Handler(Looper.getMainLooper()).post {
+                    runCatching {
+                        Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
             try {
                 val isStopped = {
                     stopFlag.get() || File(filesDir, STOP_FLAG_FILE).exists()
@@ -165,6 +189,15 @@ class RunnerForegroundService : Service() {
                 if (modelDir == null) {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${targetDir.absolutePath}")
                     return@execute
+                }
+                if (expectProjection && !ScreenProjectionService.isActive()) {
+                    val waitProjStart = SystemClock.uptimeMillis()
+                    while (!isStopped() &&
+                        !ScreenProjectionService.isActive() &&
+                        SystemClock.uptimeMillis() - waitProjStart < 3_000L
+                    ) {
+                        SystemClock.sleep(100L)
+                    }
                 }
                 if (!ScreenProjectionService.isActive() && !GameA11yService.isConnected()) {
                     if (AccessibilityAutoHealer.hasWriteSecureSettings(this)) {
@@ -185,6 +218,9 @@ class RunnerForegroundService : Service() {
                     }
                 }
                 GameA11yService.instance?.overlay?.show("等待白银之城…")
+                if (projectionDenied) {
+                    fallbackTracker.onA11yFallback(projectionActive = false, inGame = false)?.let(::notifyFallback)
+                }
 
                 var latestFrame: RgbImage? = null
                 var latestFrameAtMs = 0L
@@ -195,6 +231,18 @@ class RunnerForegroundService : Service() {
                         latestFrame = frame
                         latestFrameAtMs = SystemClock.uptimeMillis()
                         latestFrameSrc = src
+                        if (src == "proj") {
+                            if (fallbackTracker.inFallback) {
+                                startRunnerForeground("红藤秘弈运行中")
+                                appendLog("录屏通道已恢复")
+                            }
+                            fallbackTracker.onProjectionFrame()
+                        } else if (src == "a11y") {
+                            fallbackTracker.onA11yFallback(
+                                projectionActive = ScreenProjectionService.isActive(),
+                                inGame = inGameLoop,
+                            )?.let(::notifyFallback)
+                        }
                     }
                     frame to src
                 }
@@ -230,12 +278,15 @@ class RunnerForegroundService : Service() {
                 if (probe == null || !handGeometry.calibrated) {
                     throw LayoutNotCalibratedException("resolution $lastSize")
                 }
+                inGameLoop = true
                 appendLog(
                     "已自动适配横屏 ${probe.width}×${probe.height}（缩放 ${
                         String.format(Locale.ROOT, "%.3f", layout.uiScale)
                     }，模板 ${handGeometry.glyphWidth}×${handGeometry.glyphHeight}）",
                 )
-                GameA11yService.instance?.overlay?.updateStatus("红藤运行中")
+                if (!fallbackTracker.inFallback) {
+                    GameA11yService.instance?.overlay?.updateStatus("红藤运行中")
+                }
                 val engine = PpOcrV6Engine(modelDir, cachedFrameProvider, detLimitSideLen = 960, intraOpThreads = 2).also { ocrEngine = it }
                 if (!engine.hasModels()) {
                     appendLog("STOP 缺少 PP-OCRv6 模型文件: ${modelDir.absolutePath}")
@@ -371,6 +422,7 @@ class RunnerForegroundService : Service() {
                 appendLog("运行中止: ${e::class.simpleName}: ${e.message}")
             } finally {
                 clearStopFlag(this)
+                ScreenProjectionService.stopIfRunning(this)
                 ocrEngine?.close()
                 ocrEngine = null
                 runningFlag.set(false)
@@ -493,6 +545,8 @@ class RunnerForegroundService : Service() {
         const val EXTRA_ONE_CHARACTER = "one_character"
         const val EXTRA_LOOP_UNTIL_STAMINA_EMPTY = "loop_until_stamina_empty"
         const val EXTRA_KURATI_FLUSH = "kurati_flush"
+        const val EXTRA_EXPECT_PROJECTION = "expect_projection"
+        const val EXTRA_PROJECTION_DENIED = "projection_denied"
         const val PREFS_STATUS = "sp_runner_status"
         const val KEY_RUNNING = "running"
         const val LOG_FILE = "runner.log"

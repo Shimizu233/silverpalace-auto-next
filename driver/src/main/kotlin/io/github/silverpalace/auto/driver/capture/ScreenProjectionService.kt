@@ -194,6 +194,11 @@ class ScreenProjectionService : Service() {
         }
     }
 
+    fun stopCaptureNow() {
+        release()
+        stopSelf()
+    }
+
     private fun release() {
         if (instance === this) instance = null
         updateStatusFile(false)
@@ -248,6 +253,16 @@ class ScreenProjectionService : Service() {
         fun clearStaleStatusIfInactive(context: Context) {
             if (!isActive() && !isRunning(context)) {
                 runCatching { File(context.filesDir, STATUS_FILE).writeText("idle", Charsets.UTF_8) }
+            }
+        }
+
+        fun stopIfRunning(context: Context) {
+            val active = instance
+            if (active != null) {
+                active.stopCaptureNow()
+            } else {
+                runCatching { context.stopService(Intent(context, ScreenProjectionService::class.java)) }
+                clearStaleStatusIfInactive(context)
             }
         }
     }

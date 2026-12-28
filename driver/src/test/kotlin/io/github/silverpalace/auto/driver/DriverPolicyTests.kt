@@ -3,6 +3,8 @@ package io.github.silverpalace.auto.driver
 import android.content.pm.PackageInstaller
 import io.github.silverpalace.auto.driver.a11y.HealAction
 import io.github.silverpalace.auto.driver.a11y.HealScheduler
+import io.github.silverpalace.auto.driver.capture.CaptureFallbackReason
+import io.github.silverpalace.auto.driver.capture.CaptureFallbackTracker
 import io.github.silverpalace.auto.driver.keepalive.DeviceSettingsNavigator
 import io.github.silverpalace.auto.driver.keepalive.RunnerForegroundService
 import io.github.silverpalace.auto.driver.keepalive.ThermalThrottleGuard
@@ -11,6 +13,7 @@ import io.github.silverpalace.auto.driver.ocr.PpOcrV6ModelStore
 import io.github.silverpalace.auto.vision.RgbImage
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -211,6 +214,40 @@ class DriverPolicyTests {
         assertFalse(singleChar.loopUntilStaminaEmpty)
         assertFalse(singleChar.claimRewards)
         assertTrue(singleChar.oneCharacter)
+    }
+
+    @Test
+    fun captureFallbackTrackerCoversDeniedDroppedNoFramesAndRecovery() {
+        // Case 1: Permission denied notifies once and suppresses repeats.
+        val denied = CaptureFallbackTracker(initialPermissionDenied = true)
+        assertEquals(
+            CaptureFallbackReason.PERMISSION_DENIED,
+            denied.onA11yFallback(projectionActive = false, inGame = false),
+        )
+        assertTrue(denied.inFallback)
+        assertNull(denied.onA11yFallback(projectionActive = false, inGame = true))
+        assertTrue(CaptureFallbackTracker.troubleshootingMessage(CaptureFallbackReason.PERMISSION_DENIED).isNotBlank())
+
+        // Case 2: Active projection returning null frames waits for inGame threshold, then alerts once and recovers.
+        val noFrames = CaptureFallbackTracker(initialPermissionDenied = false, activeNoFrameThreshold = 3)
+        assertNull(noFrames.onA11yFallback(projectionActive = true, inGame = false))
+        assertNull(noFrames.onA11yFallback(projectionActive = true, inGame = true))
+        assertNull(noFrames.onA11yFallback(projectionActive = true, inGame = true))
+        assertEquals(
+            CaptureFallbackReason.NO_PROJECTION_FRAMES,
+            noFrames.onA11yFallback(projectionActive = true, inGame = true),
+        )
+        assertNull(noFrames.onA11yFallback(projectionActive = true, inGame = true))
+        noFrames.onProjectionFrame()
+        assertFalse(noFrames.inFallback)
+
+        // Case 3: Projection dropping after having produced a frame reports PROJECTION_STOPPED.
+        assertEquals(
+            CaptureFallbackReason.PROJECTION_STOPPED,
+            noFrames.onA11yFallback(projectionActive = false, inGame = true),
+        )
+        assertTrue(CaptureFallbackTracker.troubleshootingMessage(CaptureFallbackReason.PROJECTION_STOPPED).isNotBlank())
+        assertTrue(CaptureFallbackTracker.troubleshootingMessage(CaptureFallbackReason.NO_PROJECTION_FRAMES).isNotBlank())
     }
 
     @Test

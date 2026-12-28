@@ -71,6 +71,8 @@ class MainActivity : ComponentActivity() {
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        val cfg = pendingStartConfig
+        pendingStartConfig = null
         val data = result.data
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             val intent = Intent(this, ScreenProjectionService::class.java).apply {
@@ -79,20 +81,74 @@ class MainActivity : ComponentActivity() {
                 putExtra(ScreenProjectionService.EXTRA_RESULT_DATA, data)
             }
             ContextCompat.startForegroundService(this, intent)
+            if (cfg != null) {
+                launchRunnerAndGame(cfg, expectProjection = true, projectionDenied = false)
+            }
+        } else if (cfg != null) {
+            Toast.makeText(
+                this,
+                "未授予录屏权限，已降级为无障碍兜底截屏（较慢，建议重开并允许录屏）",
+                Toast.LENGTH_LONG,
+            ).show()
+            launchRunnerAndGame(cfg, expectProjection = false, projectionDenied = true)
         }
         refreshTick.value++
     }
 
-    fun requestScreenProjection() {
-        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projectionLauncher.launch(mgr.createScreenCaptureIntent())
+    internal fun startAutomation(config: StartLaunchConfig) {
+        if (ScreenProjectionService.isRunning(this)) {
+            launchRunnerAndGame(config, expectProjection = true, projectionDenied = false)
+        } else {
+            pendingStartConfig = config
+            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projectionLauncher.launch(mgr.createScreenCaptureIntent())
+        }
     }
 
-    fun stopScreenProjection() {
-        val intent = Intent(this, ScreenProjectionService::class.java).apply {
-            action = ScreenProjectionService.ACTION_STOP
+    internal fun stopAutomation() {
+        pendingStartConfig = null
+        RunnerForegroundService.writeStopFlag(this)
+        runCatching {
+            startService(
+                Intent(this, RunnerForegroundService::class.java).apply {
+                    action = RunnerForegroundService.ACTION_STOP
+                },
+            )
         }
-        runCatching { startService(intent) }
+        runCatching {
+            startService(
+                Intent(this, ScreenProjectionService::class.java).apply {
+                    action = ScreenProjectionService.ACTION_STOP
+                },
+            )
+        }
+        refreshTick.value++
+    }
+
+    private fun launchRunnerAndGame(
+        config: StartLaunchConfig,
+        expectProjection: Boolean,
+        projectionDenied: Boolean,
+    ) {
+        RunnerForegroundService.clearStopFlag(this)
+        val intent = Intent(this, RunnerForegroundService::class.java).apply {
+            action = RunnerForegroundService.ACTION_START
+            putExtra(RunnerForegroundService.EXTRA_ENHANCED, config.enhanced)
+            putExtra(RunnerForegroundService.EXTRA_VERIFY_SELECTION, config.verifySelection)
+            putExtra(RunnerForegroundService.EXTRA_CLAIM_REWARDS, config.claimRewards)
+            putExtra(RunnerForegroundService.EXTRA_ONE_CHARACTER, config.oneCharacter)
+            putExtra(RunnerForegroundService.EXTRA_LOOP_UNTIL_STAMINA_EMPTY, config.loopUntilStaminaEmpty)
+            putExtra(RunnerForegroundService.EXTRA_KURATI_FLUSH, config.kuratiFlush)
+            putExtra(RunnerForegroundService.EXTRA_EXPECT_PROJECTION, expectProjection)
+            putExtra(RunnerForegroundService.EXTRA_PROJECTION_DENIED, projectionDenied)
+        }
+        ContextCompat.startForegroundService(this, intent)
+        GameA11yService.TARGET_PACKAGES
+            .firstNotNullOfOrNull { pkg -> packageManager.getLaunchIntentForPackage(pkg) }
+            ?.let { launchIntent ->
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { startActivity(launchIntent) }
+            }
         refreshTick.value++
     }
 
@@ -130,7 +186,20 @@ class MainActivity : ComponentActivity() {
         shizukuBridge.disconnect()
         super.onDestroy()
     }
+
+    internal companion object {
+        var pendingStartConfig: StartLaunchConfig? = null
+    }
 }
+
+internal data class StartLaunchConfig(
+    val enhanced: Boolean,
+    val verifySelection: Boolean,
+    val claimRewards: Boolean,
+    val oneCharacter: Boolean,
+    val loopUntilStaminaEmpty: Boolean,
+    val kuratiFlush: Boolean,
+)
 
 private data class EnvSnapshot(
     val gameInstalled: Boolean,
@@ -246,7 +315,7 @@ private fun DashboardScreen(
                         PpOcrV6ModelStore.Status.MISSING -> "未放置"
                     },
                 )
-                StatusRow("屏幕捕获", if (snap.projectionActive) "高速录屏中" else "无障碍截图（免弹窗）")
+                StatusRow("屏幕捕获", if (snap.projectionActive) "录屏已就绪" else "启动时自动申请（无障碍兜底）")
                 StatusRow("坐标适配", "自动适配横屏（当前 ${snap.landscapeWidth}×${snap.landscapeHeight}）")
 
                 Spacer(Modifier.height(6.dp))
@@ -282,15 +351,6 @@ private fun DashboardScreen(
                         }
                     }) {
                         Text(if (snap.shizuku.granted) "授自愈权限" else "请求 Shizuku")
-                    }
-                    OutlinedButton(onClick = {
-                        if (snap.projectionActive) {
-                            activity.stopScreenProjection()
-                        } else {
-                            activity.requestScreenProjection()
-                        }
-                    }) {
-                        Text(if (snap.projectionActive) "关闭录屏" else "高速录屏")
                     }
                     OutlinedButton(onClick = onRefresh) {
                         Text("刷新状态")
@@ -336,36 +396,33 @@ private fun DashboardScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = {
-                            if (!snap.a11yConnected && !snap.projectionActive) {
+                            if (snap.running) {
+                                Toast.makeText(activity, "任务已在运行中", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            if (!snap.a11yConnected) {
                                 if (snap.writeSecureGranted) {
                                     Thread({
                                         AccessibilityAutoHealer.setAutoHealEnabled(activity, true)
                                         AccessibilityAutoHealer.restoreIfNeeded(activity)
                                     }, "sp-heal-before-start").start()
+                                    Toast.makeText(activity, "正在自愈无障碍服务，请稍候再点启动", Toast.LENGTH_SHORT).show()
                                 } else {
                                     Toast.makeText(activity, "请先开启「白银红藤助手」无障碍服务", Toast.LENGTH_SHORT).show()
                                     DeviceSettingsNavigator.openAccessibilitySettings(activity)
-                                    return@Button
                                 }
+                                return@Button
                             }
-                            RunnerForegroundService.clearStopFlag(activity)
-                            val intent = Intent(activity, RunnerForegroundService::class.java).apply {
-                                action = RunnerForegroundService.ACTION_START
-                                putExtra(RunnerForegroundService.EXTRA_ENHANCED, enhanced)
-                                putExtra(RunnerForegroundService.EXTRA_VERIFY_SELECTION, verifySelection)
-                                putExtra(RunnerForegroundService.EXTRA_CLAIM_REWARDS, claimRewards)
-                                putExtra(RunnerForegroundService.EXTRA_ONE_CHARACTER, oneCharacter)
-                                putExtra(RunnerForegroundService.EXTRA_LOOP_UNTIL_STAMINA_EMPTY, loopUntilStaminaEmpty)
-                                putExtra(RunnerForegroundService.EXTRA_KURATI_FLUSH, kuratiFlush)
-                            }
-                            ContextCompat.startForegroundService(activity, intent)
-                            GameA11yService.TARGET_PACKAGES
-                                .firstNotNullOfOrNull { pkg -> activity.packageManager.getLaunchIntentForPackage(pkg) }
-                                ?.let { launchIntent ->
-                                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    runCatching { activity.startActivity(launchIntent) }
-                                }
-                            onRefresh()
+                            activity.startAutomation(
+                                StartLaunchConfig(
+                                    enhanced = enhanced,
+                                    verifySelection = verifySelection,
+                                    claimRewards = claimRewards,
+                                    oneCharacter = oneCharacter,
+                                    loopUntilStaminaEmpty = loopUntilStaminaEmpty,
+                                    kuratiFlush = kuratiFlush,
+                                ),
+                            )
                         },
                         modifier = Modifier.weight(1f),
                     ) {
@@ -373,11 +430,7 @@ private fun DashboardScreen(
                     }
                     Button(
                         onClick = {
-                            RunnerForegroundService.writeStopFlag(activity)
-                            val intent = Intent(activity, RunnerForegroundService::class.java).apply {
-                                action = RunnerForegroundService.ACTION_STOP
-                            }
-                            runCatching { activity.startService(intent) }
+                            activity.stopAutomation()
                             onRefresh()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
